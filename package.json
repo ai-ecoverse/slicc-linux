@@ -87,7 +87,7 @@
   "devDependencies": {
     "@ai-ecoverse/slicc-cdp": "2.3.0",
     "@ai-ecoverse/slicc-kernel": "1.194.5",
-    "@ai-ecoverse/slicc-runtime": "github:ai-ecoverse/slicc-runtime#bb/land-slicc-runtime-shared-library-thr_dwr6d9ezb7",
+    "@ai-ecoverse/slicc-runtime": "^1.0.0",
     "@ai-ecoverse/slicc-shared-web": "3.0.0",
     "@ai-ecoverse/wasm-bash": "5.3.0-23",
     "@ai-ecoverse/wasm-coreutils": "9.12.0-15",
