@@ -64,7 +64,7 @@
         "port": 7401
       },
       "engines": {
-        "slicc-runtime": "^0.1.0"
+        "slicc-runtime": "^1.0.0"
       }
     }
   },
