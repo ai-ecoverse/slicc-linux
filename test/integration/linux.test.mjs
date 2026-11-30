@@ -24,7 +24,6 @@ const TOOLS = [
   '@ai-ecoverse/wasm-tls-engine',
 ];
 const KERNEL = process.env.SLICC_KERNEL_TARBALL;
-const NEEDS_KERNEL = !KERNEL && 'needs SLICC_KERNEL_TARBALL (a slicc-kernel with binfmt rules)';
 const FIXTURES = ['elf-static', 'elf-musl', 'elf-glibc', 'elf-x86-64'];
 
 let dirs;
@@ -234,7 +233,7 @@ describe('dynamic programs', () => {
 
 describe('binfmt', () => {
   test('ELF files run straight from bash, argv0 and pipes included', async (t) => {
-    if (NEEDS_KERNEL || skipWithout(ENGINE)) return t.skip(NEEDS_KERNEL || skipWithout(ENGINE));
+    if (skipWithout(ENGINE)) return t.skip(skipWithout(ENGINE));
     const { sh } = await boot(t, [ENGINE]);
     const done = await sh(
       'cat /proc/sys/fs/binfmt_misc/elf-aarch64 >/dev/null && ./elf-static hello; ln -sf elf-static tool; ./tool args q; seq 1 500 | ./elf-static cat | wc -l; ./elf-static exit 9; echo "status=$?"'
@@ -247,7 +246,7 @@ describe('binfmt', () => {
   });
 
   test('a missing image is reported for a direct exec too', async (t) => {
-    if (NEEDS_KERNEL || skipWithout(ENGINE)) return t.skip(NEEDS_KERNEL || skipWithout(ENGINE));
+    if (skipWithout(ENGINE)) return t.skip(skipWithout(ENGINE));
     const { sh } = await boot(t, [ENGINE]);
     const done = await sh('./elf-glibc; echo "status=$?"');
     assert.match(done.stdout, /status=126/);
@@ -259,7 +258,7 @@ describe('binfmt', () => {
   });
 
   test('x86-64 files run straight from bash through box64', async (t) => {
-    const why = NEEDS_KERNEL || skipWithout(ENGINE, DEBIAN, BOX64);
+    const why = skipWithout(ENGINE, DEBIAN, BOX64);
     if (why) return t.skip(why);
     const { sh } = await boot(t, [ENGINE, DEBIAN, BOX64]);
     const done = await sh('./elf-x86-64 hello; echo abc | ./elf-x86-64 cat');
