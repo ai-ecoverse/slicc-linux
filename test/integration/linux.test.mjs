@@ -1,0 +1,314 @@
+import assert from 'node:assert/strict';
+import { join } from 'node:path';
+import { after, before, describe, test } from 'node:test';
+import { launch } from '@ai-ecoverse/slicc-shared-web/harness';
+import {
+  ALPINE,
+  BOX64,
+  cache,
+  DEBIAN,
+  ENGINE,
+  listFiles,
+  manifests,
+  packages,
+  root,
+  SELF,
+  unpackKernel,
+} from './packages.mjs';
+import { packageServer } from './serve.mjs';
+
+const TOOLS = [
+  '@ai-ecoverse/wasm-bash',
+  '@ai-ecoverse/wasm-coreutils',
+  '@ai-ecoverse/wasm-tls-engine',
+];
+const KERNEL = process.env.SLICC_KERNEL_TARBALL;
+const NEEDS_KERNEL = !KERNEL && 'needs SLICC_KERNEL_TARBALL (a slicc-kernel with binfmt rules)';
+const FIXTURES = ['elf-static', 'elf-musl', 'elf-glibc', 'elf-x86-64'];
+
+let dirs;
+let server;
+let chrome;
+let packed;
+
+before(async () => {
+  dirs = await packages();
+  packed = manifests(dirs);
+  server = await packageServer(dirs);
+  const kernel = KERNEL ? await unpackKernel(KERNEL) : null;
+  chrome = await launch({
+    roots: [
+      ...(kernel ? [['/node_modules/@ai-ecoverse/slicc-kernel/', kernel]] : []),
+      ['/node_modules/', join(root, 'node_modules/')],
+      ['/fixtures/', join(root, 'test/integration/fixtures/elf/')],
+      ['/self/', join(cache, SELF)],
+      ['/', join(root, 'test/integration/page/')],
+    ],
+    isolated: true,
+    coverage: [],
+    persistent: true,
+    intercept: ['https://registry.npmjs.org/'],
+    timeout: 120000,
+    stallAfter: 120000,
+  });
+});
+
+after(async () => {
+  await chrome?.close();
+  await server?.close();
+});
+
+function seedFiles() {
+  const files = [];
+  for (const name of TOOLS)
+    for (const rel of listFiles(join(root, 'node_modules', name)))
+      files.push([`/node_modules/${name}/${rel}`, `/node_modules/${name}/${rel}`]);
+  for (const rel of listFiles(dirs[SELF]))
+    files.push([`/self/${rel}`, `/opt/slicc/runtimes/node_modules/${SELF}/${rel}`]);
+  for (const name of FIXTURES) files.push([`/fixtures/${name}`, `/home/t/${name}`, 0o755]);
+  return files;
+}
+
+function rowOf(name) {
+  const manifest = packed[name];
+  const slicc = manifest.slicc ?? {};
+  return {
+    name,
+    version: manifest.version,
+    dir: `/opt/slicc/runtimes/node_modules/${name}`,
+    ...Object.fromEntries(
+      ['runtime', 'rootfs', 'layer', 'unkernel']
+        .filter((key) => slicc[key])
+        .map((key) => [key, slicc[key]])
+    ),
+  };
+}
+
+async function boot(t, names, options = {}) {
+  const installed = [SELF, ...names.filter((name) => dirs[name])];
+  const page = await chrome.page(t);
+  await page.goto('/index.html');
+  await page.until(() => document.title === 'ready');
+  await page.evaluate((config) => globalThis.sliccBoot(config), {
+    base: server.url,
+    files: seedFiles(),
+    installed,
+    runtimes: installed.map(rowOf),
+    options,
+    page: `${server.url}${SELF}/dist/page.js`,
+  });
+  return {
+    page,
+    sh: (script, opts) => page.evaluate((s, o) => globalThis.sliccSh(s, o), script, opts ?? {}),
+  };
+}
+
+const skipWithout = (...names) => {
+  const absent = names.filter((name) => !dirs?.[name]);
+  return absent.length ? `needs ${absent.join(', ')} (SLICC_LINUX_PACKAGES)` : false;
+};
+
+describe('missing pieces', () => {
+  test('without wasm-unkernel, linux names what to install and exits 126', async (t) => {
+    const { sh } = await boot(t, []);
+    const done = await sh('linux ./elf-static; echo "status=$?"');
+    assert.match(done.stdout, /status=126/);
+    assert.match(
+      done.stderr,
+      /^\.\/elf-static: a Linux program \(ELF 64-bit aarch64, static\)\. Seven can run it with/m
+    );
+    assert.match(done.stderr, /pnpm add -g @ai-ecoverse\/wasm-unkernel/);
+  });
+
+  test('a musl program without slicc-alpine asks for the Alpine image', async (t) => {
+    if (skipWithout(ENGINE)) return t.skip(skipWithout(ENGINE));
+    const { sh } = await boot(t, [ENGINE]);
+    const done = await sh('linux ./elf-musl; echo "status=$?"');
+    assert.match(done.stdout, /status=126/);
+    assert.match(done.stderr, /a Linux program \(ELF 64-bit aarch64, dynamic, musl\)/);
+    assert.match(done.stderr, /pnpm add -g @ai-ecoverse\/slicc-alpine/);
+    assert.doesNotMatch(done.stderr, /slicc-debian/);
+  });
+
+  test('an x86-64 program without Debian and box64 asks for both', async (t) => {
+    if (skipWithout(ENGINE)) return t.skip(skipWithout(ENGINE));
+    const { sh } = await boot(t, [ENGINE, ALPINE]);
+    const done = await sh('linux ./elf-x86-64; echo "status=$?"');
+    assert.match(done.stdout, /status=126/);
+    assert.match(done.stderr, /ELF 64-bit x86-64/);
+    assert.match(done.stderr, /pnpm add -g @ai-ecoverse\/slicc-debian/);
+    assert.match(done.stderr, /pnpm add -g @ai-ecoverse\/slicc-box64/);
+  });
+
+  test('a file that is not ELF is refused by linux-binfmt', async (t) => {
+    const { sh } = await boot(t, []);
+    const done = await sh(
+      'printf "#!/bin/sh\\n" > s.sh; linux --binfmt ./s.sh ./s.sh; echo "status=$?"'
+    );
+    assert.match(done.stdout, /status=126/);
+    assert.match(done.stderr, /linux: \.\/s\.sh: not an ELF file/);
+  });
+});
+
+describe('a static aarch64 program without a root image', () => {
+  test('runs, keeps stdout, stderr, exit codes and pipes apart', async (t) => {
+    if (skipWithout(ENGINE)) return t.skip(skipWithout(ENGINE));
+    const { sh } = await boot(t, [ENGINE]);
+    const cold = await sh('linux ./elf-static hello a b');
+    assert.equal(cold.status, 0, cold.stderr);
+    assert.equal(cold.stdout, 'hello from aarch64 linux, 3 args\n');
+    const warm = await sh('linux ./elf-static hello');
+    t.diagnostic(`cold ${cold.ms} ms, warm ${warm.ms} ms`);
+    const split = await sh('linux ./elf-static stderr 2>err.txt; echo "status=$?"; cat err.txt');
+    assert.equal(split.stdout, 'to stdout\nstatus=3\nto stderr\n');
+    const piped = await sh('seq 1 20000 | linux ./elf-static cat | linux ./elf-static cat | wc -l');
+    assert.equal(piped.stdout.trim(), '20000');
+    const args = await sh('linux ./elf-static args "a b" "" c');
+    assert.equal(args.stdout, '0=./elf-static\n1=args\n2=a b\n3=\n4=c\n');
+    const exit = await sh('linux ./elf-static exit 7; echo $?');
+    assert.equal(exit.stdout, '7\n');
+  });
+
+  test('forwards SIGTERM and dies of the signals the guest dies of', async (t) => {
+    if (skipWithout(ENGINE)) return t.skip(skipWithout(ENGINE));
+    const { sh } = await boot(t, [ENGINE]);
+    const killed = await sh('linux ./elf-static kill 15; echo "status=$?"');
+    assert.match(killed.stdout, /status=143/);
+    const trapped = await sh(
+      'linux ./elf-static trap > out.txt & pid=$!; until [ -s out.txt ]; do sleep 0.1; done; kill -TERM $pid; wait $pid; echo "status=$?"; cat out.txt'
+    );
+    assert.match(trapped.stdout, /caught 15/);
+    assert.match(trapped.stdout, /status=42/);
+  });
+
+  test('Ctrl-C on a terminal ends the guest program with 130', async (t) => {
+    if (skipWithout(ENGINE)) return t.skip(skipWithout(ENGINE));
+    const { page } = await boot(t, [ENGINE]);
+    const id = await page.evaluate(() =>
+      globalThis.sliccTerminal(
+        'linux ./elf-static tty; linux ./elf-static sleep 60; echo "status=$?"'
+      )
+    );
+    await page.until((i) => globalThis.sliccTerminalState(i).text.includes('sleeping'), id);
+    const shown = await page.evaluate((i) => globalThis.sliccTerminalState(i).text, id);
+    assert.match(shown, /tty=1 cols=90 rows=30/);
+    await page.evaluate((i) => globalThis.sliccTerminalWrite(i, '\u0003'), id);
+    await page.until((i) => /status=130/.test(globalThis.sliccTerminalState(i).text), id);
+  });
+});
+
+describe('dynamic programs', () => {
+  test('a musl program runs in the Alpine image', async (t) => {
+    if (skipWithout(ENGINE, ALPINE)) return t.skip(skipWithout(ENGINE, ALPINE));
+    const { sh } = await boot(t, [ENGINE, ALPINE]);
+    const done = await sh('linux ./elf-musl hello x; linux ./elf-musl pwd; linux ./elf-musl ids');
+    assert.equal(done.status, 0, done.stderr);
+    assert.equal(done.stdout, 'hello from aarch64 linux, 2 args\n/home/t\nuid=0 gid=0\n');
+    const os = await sh('linux cat /etc/os-release');
+    assert.match(os.stdout, /Alpine/);
+  });
+
+  test('a glibc program runs in the Debian image', async (t) => {
+    if (skipWithout(ENGINE, DEBIAN)) return t.skip(skipWithout(ENGINE, DEBIAN));
+    const { sh } = await boot(t, [ENGINE, DEBIAN]);
+    const done = await sh('linux ./elf-glibc hello; echo hi | linux ./elf-glibc cat');
+    assert.equal(done.status, 0, done.stderr);
+    assert.equal(done.stdout, 'hello from aarch64 linux, 1 args\nhi\n');
+  });
+
+  test('an x86-64 program runs through box64 in the Debian image', async (t) => {
+    const why = skipWithout(ENGINE, DEBIAN, BOX64);
+    if (why) return t.skip(why);
+    const { sh } = await boot(t, [ENGINE, DEBIAN, BOX64]);
+    const done = await sh('linux ./elf-x86-64 hello a; echo hi | linux ./elf-x86-64 cat');
+    assert.equal(done.status, 0, done.stderr);
+    assert.equal(done.stdout, 'hello from x86-64 linux, 2 args\nhi\n');
+    const args = await sh('linux ./elf-x86-64 args z');
+    assert.equal(args.stdout, '0=./elf-x86-64\n1=args\n2=z\n');
+  });
+});
+
+describe('binfmt', () => {
+  test('ELF files run straight from bash, argv0 and pipes included', async (t) => {
+    if (NEEDS_KERNEL || skipWithout(ENGINE)) return t.skip(NEEDS_KERNEL || skipWithout(ENGINE));
+    const { sh } = await boot(t, [ENGINE]);
+    const done = await sh(
+      'cat /proc/sys/fs/binfmt_misc/elf-aarch64 >/dev/null && ./elf-static hello; ln -sf elf-static tool; ./tool args q; seq 1 500 | ./elf-static cat | wc -l; ./elf-static exit 9; echo "status=$?"'
+    );
+    assert.equal(
+      done.stdout,
+      'hello from aarch64 linux, 1 args\n0=./tool\n1=args\n2=q\n500\nstatus=9\n',
+      done.stderr
+    );
+  });
+
+  test('a missing image is reported for a direct exec too', async (t) => {
+    if (NEEDS_KERNEL || skipWithout(ENGINE)) return t.skip(NEEDS_KERNEL || skipWithout(ENGINE));
+    const { sh } = await boot(t, [ENGINE]);
+    const done = await sh('./elf-glibc; echo "status=$?"');
+    assert.match(done.stdout, /status=126/);
+    assert.match(
+      done.stderr,
+      /^\.\/elf-glibc: a Linux program \(ELF 64-bit aarch64, dynamic, glibc\)/m
+    );
+    assert.match(done.stderr, /pnpm add -g @ai-ecoverse\/slicc-debian/);
+  });
+
+  test('x86-64 files run straight from bash through box64', async (t) => {
+    const why = NEEDS_KERNEL || skipWithout(ENGINE, DEBIAN, BOX64);
+    if (why) return t.skip(why);
+    const { sh } = await boot(t, [ENGINE, DEBIAN, BOX64]);
+    const done = await sh('./elf-x86-64 hello; echo abc | ./elf-x86-64 cat');
+    assert.equal(done.stdout, 'hello from x86-64 linux, 1 args\nabc\n', done.stderr);
+  });
+});
+
+describe('network and guest()', () => {
+  test("a worker box reaches the web through seven's proxy and trusts seven's CA", async (t) => {
+    const why = skipWithout(ENGINE, DEBIAN);
+    if (why) return t.skip(why);
+    const { sh } = await boot(t, [ENGINE, DEBIAN]);
+    const http = await sh('linux curl -sS http://registry.npmjs.org/unkernel | head -c 200');
+    assert.match(http.stdout, /"name":"unkernel"/, http.stderr);
+    const https = await sh('linux curl -sS https://registry.npmjs.org/unkernel | head -c 200');
+    assert.match(https.stdout, /"name":"unkernel"/, https.stderr);
+    const issuer = await sh(
+      "linux sh -c 'curl -sv -o /dev/null https://registry.npmjs.org/unkernel 2>&1 | grep -i issuer'"
+    );
+    assert.match(issuer.stdout, /issuer/i, issuer.stderr);
+    assert.doesNotMatch(issuer.stdout, /DigiCert|Let's Encrypt|Google Trust|Sectigo/i);
+    const ssh = await sh('linux curl -sS -m 5 telnet://example.com:22; echo "status=$?"');
+    assert.doesNotMatch(ssh.stdout, /status=0/);
+  });
+
+  test('an inline box is transparent: no proxy variables, wget over http and https', async (t) => {
+    if (skipWithout(ENGINE, ALPINE)) return t.skip(skipWithout(ENGINE, ALPINE));
+    const { sh } = await boot(t, [ENGINE, ALPINE], { worker: false });
+    const env = await sh('linux sh -c "env | grep -ci proxy"');
+    assert.equal(env.stdout.trim(), '0');
+    const http = await sh('linux wget -qO- http://registry.npmjs.org/unkernel | head -c 200');
+    assert.match(http.stdout, /"name":"unkernel"/, http.stderr);
+    const https = await sh('linux wget -qO- https://registry.npmjs.org/unkernel | head -c 200');
+    assert.match(https.stdout, /"name":"unkernel"/, https.stderr);
+  });
+
+  test('guest() hands slicc-windows the Debian box with box64', async (t) => {
+    const why = skipWithout(ENGINE, DEBIAN, BOX64);
+    if (why) return t.skip(why);
+    const { page } = await boot(t, [ENGINE, DEBIAN, BOX64]);
+    const done = await page.evaluate(() =>
+      globalThis.sliccGuest({ distro: 'debian', box64: true, script: 'id -un; box64 --version' })
+    );
+    assert.equal(done.exitCode, 0, done.stderr);
+    assert.match(done.stdout, /^user\n/);
+    assert.match(done.stdout, /Box64/i);
+    assert.equal(done.layers.box64, '/run/slicc/layers/box64');
+    const missing = await page.evaluate(() =>
+      globalThis
+        .sliccGuest({ distro: 'debian', layers: ['wine64'], script: 'true' })
+        .catch((e) => ({ error: e.message, code: e.code }))
+    );
+    assert.equal(missing.code, 126);
+    assert.match(missing.error, /wine64/);
+  });
+});

@@ -1,0 +1,39 @@
+name: CI
+
+on:
+  pull_request:
+  merge_group:
+  push:
+    branches: [main]
+
+permissions:
+  contents: write
+  actions: read
+  issues: write
+  pull-requests: write
+  statuses: write
+  id-token: write
+  attestations: write
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  ci:
+    uses: ai-ecoverse/slicc-shared-web/.github/workflows/pipeline.yml@v3.0.0
+    secrets: inherit
+    with:
+      test-glob: test/integration/*.test.mjs
+      shards: 1
+      timeout-minutes: 40
+      review-prompt: |
+        SLICC-LINUX
+
+        This repository is slicc-linux (`@ai-ecoverse/slicc-linux`): an optional SLICC runtime that runs Linux ELF programs (aarch64, and x86-64 through box64) from seven's shell in unkernel's Linux box. `src/launcher.js` is the `linux` and `linux-binfmt` JS command, `src/page.js` the page module seven activates (`activate(host)`, and `guest()` for slicc-windows), `src/linux.js` picks the root image, `src/box.js` boots unkernel, `src/net.js` carries the guest's network through `host.network.dial`, `src/fs.js` is the 9p file system over OPFS, `src/pam.js` the optional sudo approvals. Both entries are bundled into `dist/` by slicc-runtime's bundler. The README is the contract: read the sections the change touches first. `git diff origin/main...HEAD`, or `$RUNNER_TEMP/review/context/pr.diff`, is the change.
+
+        Look for real defects, in this order:
+        1. Correctness: the image chosen for each ELF (PT_INTERP musl → Alpine, glibc → Debian, static → any, x86-64 → Debian and box64), the abi/base check, exit codes and signals, stdio and credit, the guest's paths, users and environment.
+        2. Security: guest root only for seven's root, PAM bridge checks, nothing of the guest's claims trusted, the CA and proxy setup.
+        3. Tests: every behaviour change has an integration test in `test/integration/`, and a fix's test fails without the fix.
+        4. Repo rules: no comments anywhere, no unit tests in git, and a conventional-commit title.
