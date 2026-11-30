@@ -164,6 +164,9 @@ describe('a static aarch64 program without a root image', () => {
     assert.equal(split.stdout, 'to stdout\nstatus=3\nto stderr\n');
     const piped = await sh('seq 1 20000 | linux ./elf-static cat | linux ./elf-static cat | wc -l');
     assert.equal(piped.stdout.trim(), '20000');
+    const big = await sh('head -c 20000000 /dev/zero | linux ./elf-static cat | wc -c');
+    assert.equal(big.stdout.trim(), '20000000', big.stderr);
+    t.diagnostic(`20 MB through the ELF cat: ${big.ms} ms`);
     const args = await sh('linux ./elf-static args "a b" "" c');
     assert.equal(args.stdout, '0=./elf-static\n1=args\n2=a b\n3=\n4=c\n');
     const exit = await sh('linux ./elf-static exit 7; echo $?');

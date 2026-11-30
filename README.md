@@ -124,7 +124,7 @@ It rejects with `code` 126 and the `explain()` text when the image, box64 or the
 `npm test` runs `test/integration/linux.test.mjs` in Chrome (slicc-shared-web's harness). The page `test/integration/page/` is a small host: it boots slicc-kernel on OPFS with the `linux` facade, installs bash, coreutils, the TLS engine and the packed `slicc-linux`, serves the other packages with Range support from `test/integration/serve.mjs`, and activates `dist/page.js`. The packages come from `SLICC_LINUX_PACKAGES` (directories of `npm pack` tarballs, separated like `PATH`) or the registry, and a package counts only when it has its payload (the reserved `0.0.0` placeholders on npm have none); tests whose packages are missing are skipped. `SLICC_KERNEL_TARBALL` replaces slicc-kernel with a build that has binfmt rules, for the direct-exec tests.
 
 - missing pieces: no kernel, no Alpine image, no Debian or box64, a file that isn't ELF;
-- a static aarch64 program without an image: stdout, stderr and exit codes, a pipe of 20,000 lines through two of them, `argv`, signals both ways, Ctrl-C on a terminal (130) and the terminal's size;
+- a static aarch64 program without an image: stdout, stderr and exit codes, a pipe of 20,000 lines through two of them, 20 MB through one, `argv`, signals both ways, Ctrl-C on a terminal (130) and the terminal's size;
 - a musl program in Alpine, a glibc one in Debian, an x86-64 one through box64;
 - binfmt: `./tool` straight from bash, through a symlink, in a pipe, the missing-image message, x86-64;
 - the network: curl over http and https in a worker box with seven's CA as the issuer, a refused ssh port, the transparent inline box;
