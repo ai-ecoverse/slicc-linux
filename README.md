@@ -121,7 +121,7 @@ It rejects with `code` 126 and the `explain()` text when the image, box64 or the
 
 ## Tests
 
-`npm test` runs `test/integration/linux.test.mjs` in Chrome (slicc-shared-web's harness). The page `test/integration/page/` is a small host: it boots slicc-kernel on OPFS with the `linux` facade, installs bash, coreutils, the TLS engine and the packed `slicc-linux`, serves the other packages with Range support from `test/integration/serve.mjs`, and activates `dist/page.js`. The packages come from `SLICC_LINUX_PACKAGES` (directories of `npm pack` tarballs, separated like `PATH`) and otherwise from the registry's `latest` (never a reserved `0.0.0` placeholder), and a package counts only when it has its payload; tests whose packages are missing are skipped. `SLICC_KERNEL_TARBALL` replaces slicc-kernel with a build that has binfmt rules, for the direct-exec tests.
+`npm test` runs `test/integration/linux.test.mjs` in Chrome (slicc-shared-web's harness). The page `test/integration/page/` is a small host: it boots slicc-kernel on OPFS with the `linux` facade, installs bash, coreutils, the TLS engine and the packed `slicc-linux`, serves the other packages with Range support from `test/integration/serve.mjs`, and activates `dist/page.js`. The packages come from `SLICC_LINUX_PACKAGES` (directories of `npm pack` tarballs, separated like `PATH`) and otherwise from the registry's `latest` (never a reserved `0.0.0` placeholder), and a package counts only when it has its payload; tests whose packages are missing are skipped. slicc-kernel is the devDependency (1.195.0 or later has the binfmt rules the direct-exec tests use); `SLICC_KERNEL_TARBALL` replaces it with a packed build.
 
 - missing pieces: no kernel, no Alpine image, no Debian or box64, a file that isn't ELF;
 - a static aarch64 program without an image: stdout, stderr and exit codes, a pipe of 20,000 lines through two of them, 20 MB through one, `argv`, signals both ways, Ctrl-C on a terminal (130) and the terminal's size;
@@ -132,7 +132,7 @@ It rejects with `code` 126 and the `explain()` text when the image, box64 or the
 - users: a non-root seven user runs as the guest's `user` in all three boxes and gets no sudo from the images, while seven's root does; a command by name is refused when the image's ABI doesn't match;
 - sudo approvals: a denied and an approved `sudo id -u` in the Debian guest, through the host's `approve`.
 
-`test/integration/bios.test.mjs` runs the packed runtime inside seven itself. It needs a slicc-bios checkout that hosts runtimes (`SLICC_BIOS_DIR`) and a binfmt kernel, and runs from that checkout, whose harness serves relative paths:
+`test/integration/bios.test.mjs` runs the packed runtime inside seven itself. It needs a slicc-bios checkout that hosts runtimes (`SLICC_BIOS_DIR`) and, until bios locks slicc-kernel 1.195.0 or later, that kernel packed (`SLICC_KERNEL_TARBALL`, for example `npm pack @ai-ecoverse/slicc-kernel@1.195.0`), and runs from that checkout, whose harness serves relative paths:
 
 ```sh
 cd "$SLICC_BIOS_DIR" && SLICC_BIOS_DIR=$PWD SLICC_KERNEL_TARBALL=… SLICC_LINUX_PACKAGES=… \
