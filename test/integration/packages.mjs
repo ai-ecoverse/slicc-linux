@@ -1,0 +1,118 @@
+import { execFile } from 'node:child_process';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { mkdir, rm } from 'node:fs/promises';
+import { delimiter, join, resolve } from 'node:path';
+import { promisify } from 'node:util';
+
+const run = promisify(execFile);
+
+export const root = resolve(import.meta.dirname, '../..');
+export const cache = join(root, 'node_modules/.cache/slicc-linux');
+export const SELF = '@ai-ecoverse/slicc-linux';
+export const ENGINE = '@ai-ecoverse/wasm-unkernel';
+export const ALPINE = '@ai-ecoverse/slicc-alpine';
+export const DEBIAN = '@ai-ecoverse/slicc-debian';
+export const BOX64 = '@ai-ecoverse/slicc-box64';
+export const PAM = '@ai-ecoverse/unkernel-pam-slicc';
+export const PACKAGES = [ENGINE, ALPINE, DEBIAN, BOX64, PAM];
+export const PAYLOAD = {
+  [ENGINE]: 'dist/web.mjs',
+  [ALPINE]: 'rootfs/alpine.erofs',
+  [DEBIAN]: 'rootfs/debian.erofs',
+  [BOX64]: 'layer/box64.erofs',
+  [PAM]: 'lib/aarch64-linux-gnu/security/pam_slicc.so',
+};
+
+const packed = (stdout) => {
+  const out = JSON.parse(stdout);
+  return (Array.isArray(out) ? out[0] : Object.values(out)[0]).filename;
+};
+const short = (name) => name.replace(/^@ai-ecoverse\//, 'ai-ecoverse-');
+
+function tarballOf(name, dirs) {
+  for (const dir of String(dirs ?? '').split(delimiter)) {
+    const found = tarballIn(name, dir);
+    if (found) return found;
+  }
+  return null;
+}
+
+function tarballIn(name, dir) {
+  if (!dir || !existsSync(dir)) return null;
+  const found = readdirSync(dir)
+    .filter((file) => file.startsWith(`${short(name)}-`) && file.endsWith('.tgz'))
+    .sort();
+  return found.length ? join(dir, found.at(-1)) : null;
+}
+
+async function unpack(tarball, name) {
+  const out = join(cache, name);
+  await rm(out, { recursive: true, force: true });
+  await mkdir(out, { recursive: true });
+  await run('tar', ['-xzf', tarball, '-C', out, '--strip-components=1']);
+  return out;
+}
+
+async function pack() {
+  const dir = join(cache, 'pack');
+  await rm(dir, { recursive: true, force: true });
+  await mkdir(dir, { recursive: true });
+  const { stdout } = await run('npm', ['pack', '--json', '--pack-destination', dir], { cwd: root });
+  return join(dir, packed(stdout));
+}
+
+async function fromRegistry(name) {
+  const dir = join(cache, 'registry');
+  await mkdir(dir, { recursive: true });
+  try {
+    const { stdout: latest } = await run('npm', ['view', name, 'version']);
+    const version = latest.trim();
+    if (!version || version === '0.0.0') return null;
+    const known = join(dir, `${short(name)}-${version}.tgz`);
+    if (existsSync(known)) return known;
+    const { stdout } = await run('npm', [
+      'pack',
+      `${name}@${version}`,
+      '--json',
+      '--pack-destination',
+      dir,
+    ]);
+    return join(dir, packed(stdout));
+  } catch {
+    return null;
+  }
+}
+
+export async function packages({ from = process.env.SLICC_LINUX_PACKAGES } = {}) {
+  const dirs = { [SELF]: await unpack(await pack(), SELF) };
+  for (const name of PACKAGES) {
+    const tarball = tarballOf(name, from) ?? (await fromRegistry(name));
+    if (!tarball) continue;
+    const dir = await unpack(tarball, name);
+    if (existsSync(join(dir, PAYLOAD[name]))) dirs[name] = dir;
+  }
+  return dirs;
+}
+
+export function manifests(dirs) {
+  return Object.fromEntries(
+    Object.entries(dirs).map(([name, dir]) => [
+      name,
+      JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8')),
+    ])
+  );
+}
+
+export function listFiles(dir, prefix = '') {
+  const out = [];
+  for (const entry of readdirSync(join(dir, prefix), { withFileTypes: true })) {
+    const rel = prefix ? `${prefix}/${entry.name}` : entry.name;
+    if (entry.isDirectory()) out.push(...listFiles(dir, rel));
+    else out.push(rel);
+  }
+  return out;
+}
+
+export async function unpackKernel(tarball) {
+  return unpack(tarball, 'slicc-kernel');
+}
