@@ -64,10 +64,19 @@ async function pack() {
 async function fromRegistry(name) {
   const dir = join(cache, 'registry');
   await mkdir(dir, { recursive: true });
-  const known = tarballOf(name, dir);
-  if (known) return known;
   try {
-    const { stdout } = await run('npm', ['pack', name, '--json', '--pack-destination', dir]);
+    const { stdout: latest } = await run('npm', ['view', name, 'version']);
+    const version = latest.trim();
+    if (!version || version === '0.0.0') return null;
+    const known = join(dir, `${short(name)}-${version}.tgz`);
+    if (existsSync(known)) return known;
+    const { stdout } = await run('npm', [
+      'pack',
+      `${name}@${version}`,
+      '--json',
+      '--pack-destination',
+      dir,
+    ]);
     return join(dir, packed(stdout));
   } catch {
     return null;
@@ -77,7 +86,7 @@ async function fromRegistry(name) {
 export async function packages({ from = process.env.SLICC_LINUX_PACKAGES } = {}) {
   const dirs = { [SELF]: await unpack(await pack(), SELF) };
   for (const name of PACKAGES) {
-    const tarball = from ? tarballOf(name, from) : await fromRegistry(name);
+    const tarball = tarballOf(name, from) ?? (await fromRegistry(name));
     if (!tarball) continue;
     const dir = await unpack(tarball, name);
     if (existsSync(join(dir, PAYLOAD[name]))) dirs[name] = dir;

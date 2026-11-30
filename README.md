@@ -6,13 +6,13 @@ It is an optional runtime: seven doesn't ship it. Install it from Install / Upda
 
 | Package | What it is | Needed for |
 |---|---|---|
-| `@ai-ecoverse/wasm-unkernel` | unkernel's kernel and SDK (GPL-2.0 kernel, MIT SDK) | everything |
+| `@ai-ecoverse/wasm-unkernel` | unkernel's kernel and SDK (GPL-2.0 kernel, MIT SDK), a dependency of this package | everything |
 | `@ai-ecoverse/slicc-alpine` | Alpine root image (4 MB) | dynamic musl programs |
 | `@ai-ecoverse/slicc-debian` | Debian root image (78 MB) | dynamic glibc programs, x86-64 |
 | `@ai-ecoverse/slicc-box64` | box64 and the x86-64 libraries, as a layer (8 MB) | x86-64 programs |
 | `@ai-ecoverse/unkernel-pam-slicc` | `pam_slicc.so` | guest sudo through seven's approvals (optional) |
 
-Static aarch64 programs need only `wasm-unkernel`.
+Static aarch64 programs need nothing more. The root images, box64 and the PAM module are separate optional packages, so the 78 MB Debian image is downloaded only by those who install it.
 
 ## What's in the package
 
@@ -121,7 +121,7 @@ It rejects with `code` 126 and the `explain()` text when the image, box64 or the
 
 ## Tests
 
-`npm test` runs `test/integration/linux.test.mjs` in Chrome (slicc-shared-web's harness). The page `test/integration/page/` is a small host: it boots slicc-kernel on OPFS with the `linux` facade, installs bash, coreutils, the TLS engine and the packed `slicc-linux`, serves the other packages with Range support from `test/integration/serve.mjs`, and activates `dist/page.js`. The packages come from `SLICC_LINUX_PACKAGES` (directories of `npm pack` tarballs, separated like `PATH`) or the registry, and a package counts only when it has its payload (the reserved `0.0.0` placeholders on npm have none); tests whose packages are missing are skipped. `SLICC_KERNEL_TARBALL` replaces slicc-kernel with a build that has binfmt rules, for the direct-exec tests.
+`npm test` runs `test/integration/linux.test.mjs` in Chrome (slicc-shared-web's harness). The page `test/integration/page/` is a small host: it boots slicc-kernel on OPFS with the `linux` facade, installs bash, coreutils, the TLS engine and the packed `slicc-linux`, serves the other packages with Range support from `test/integration/serve.mjs`, and activates `dist/page.js`. The packages come from `SLICC_LINUX_PACKAGES` (directories of `npm pack` tarballs, separated like `PATH`) and otherwise from the registry's `latest` (never a reserved `0.0.0` placeholder), and a package counts only when it has its payload; tests whose packages are missing are skipped. `SLICC_KERNEL_TARBALL` replaces slicc-kernel with a build that has binfmt rules, for the direct-exec tests.
 
 - missing pieces: no kernel, no Alpine image, no Debian or box64, a file that isn't ELF;
 - a static aarch64 program without an image: stdout, stderr and exit codes, a pipe of 20,000 lines through two of them, 20 MB through one, `argv`, signals both ways, Ctrl-C on a terminal (130) and the terminal's size;
