@@ -130,7 +130,10 @@ export function bareDistro(running, settings, installed) {
 
 export function choose(info, installed, { running = new Set(), settings = {} } = {}) {
   if (!installed.unkernel) return { engine: true };
-  if (!info) return { distro: bareDistro(running, settings, installed) };
+  if (!info) {
+    const bare = bareDistro(running, settings, installed);
+    return bare === 'none' ? { distro: bare } : distroOf(installed, bare);
+  }
   if (info.format !== 'elf') return { refusal: {} };
   if (info.machine === 'x86_64' && info.bits === 64) {
     const box64 = installed.layers.box64 ? [] : [BOX64];

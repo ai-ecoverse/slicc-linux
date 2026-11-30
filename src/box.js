@@ -32,6 +32,28 @@ export function layerScript(layers, first = 1) {
   return lines.length ? `set -e\n${lines.join('\n')}\n` : '';
 }
 
+export const GRANTS = ['/etc/sudoers.d/kw-user', '/etc/doas.d/kw-user.conf'];
+
+export function lockScript(image) {
+  if (!image)
+    return [
+      'set -e',
+      'if ! grep -q "^user:" /etc/passwd; then',
+      '  mkdir -p /run/home-user',
+      '  addgroup -g 1000 user',
+      '  adduser -D -H -u 1000 -G user -h /run/home-user -s /bin/sh user',
+      'fi',
+      'chown 1000:1000 /run/home-user',
+      '',
+    ].join('\n');
+  return [
+    'set -e',
+    `rm -f ${GRANTS.join(' ')}`,
+    "if [ -d /etc/doas.d ]; then printf 'permit nopass keepenv root\\n' > /etc/doas.d/slicc-root.conf; chmod 0400 /etc/doas.d/slicc-root.conf; fi",
+    '',
+  ].join('\n');
+}
+
 export function envOf(net) {
   if (net === 'proxy') return { ...CA_ENV, ...proxyEnv() };
   return net === 'transparent' ? { ...CA_ENV } : {};
@@ -141,6 +163,8 @@ export function linuxBox({
   }
 
   async function prepare(vm, lock) {
+    if (!(await runRoot(vm, lockScript(Boolean(distro)), 'locking sudo', log)))
+      throw new Error("the Linux box couldn't take away the image's passwordless sudo");
     const shared = new Set(distro ? sharedDirs(await topNames(root), LINUX_RESERVED) : []);
     if (shared.size && !(await runRoot(vm, bindScript([...shared]), 'bind mounts', log)))
       shared.clear();

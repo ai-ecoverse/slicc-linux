@@ -71,18 +71,20 @@ globalThis.sliccBoot = async (config) => {
     facades: { linux: { port: 7401 } },
   });
   for (const [path, mode] of modes) await state.kernel.chmod(path, mode);
+  await state.kernel.users.add({ name: 'tester' });
   const page = await import(config.page);
   state.module = page;
   state.page = await page.activate(hostOf(root, config));
   return true;
 };
 
-globalThis.sliccSh = async (script, { cwd = '/home/t', stdin } = {}) => {
+globalThis.sliccSh = async (script, { cwd = '/home/t', stdin, user } = {}) => {
   state.client ??= await client();
   const began = performance.now();
   const result = await state.client.run(['bash', '-c', script], {
     cwd,
     ...(stdin === undefined ? {} : { stdin }),
+    ...(user === undefined ? {} : { user }),
   });
   return { ...result, ms: Math.round(performance.now() - began) };
 };

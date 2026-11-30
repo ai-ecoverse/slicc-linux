@@ -2,7 +2,7 @@ export const PAM_PORT = 7117;
 export const PAM_FRAME_MAX = 65536;
 export const PAM_TIMEOUT_MS = 300_000;
 export const PAM_READ_MS = 10_000;
-export const STAMP_MINUTES = 5;
+export const STAMP_MINUTES = 0;
 export const RESERVED_PORTS = 1024;
 export const DENIED = 'sudo: approval denied';
 export const EXPIRED = 'sudo: the request expired';
@@ -265,6 +265,10 @@ export function createStamps({ minutes = STAMP_MINUTES, now = () => Date.now() }
       stamps.set(key, now());
       return true;
     },
+    forget(claim) {
+      const key = stampKey(claim);
+      if (key !== undefined) stamps.delete(key);
+    },
     clear(uid) {
       for (const key of [...stamps.keys()])
         if (uid === undefined || JSON.parse(key)[1] === uid) stamps.delete(key);
@@ -496,7 +500,9 @@ export function pamBridge(
     if (claim) counts.requests += 1;
     if (refused) return io.refuse(refused);
     const what = asked(claim);
-    const resets = what.flags.reset === true;
+    if (what.flags.removeAll) stamps.clear(claim.uid);
+    const resets = what.flags.reset === true || what.flags.removeAll === true;
+    if (resets) stamps.forget(claim);
     if (!resets && stamps.current(claim)) {
       counts.stamped += 1;
       if (!what.validate) stamps.stamp(claim);

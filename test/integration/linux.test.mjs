@@ -85,7 +85,7 @@ function rowOf(name) {
   };
 }
 
-async function boot(t, names, options = {}) {
+async function boot(t, names, options = {}, rows = (list) => list) {
   const installed = [SELF, ...names.filter((name) => dirs[name])];
   const page = await chrome.page(t);
   await page.goto('/index.html');
@@ -94,7 +94,7 @@ async function boot(t, names, options = {}) {
     base: server.url,
     files: seedFiles(),
     installed,
-    runtimes: installed.map(rowOf),
+    runtimes: rows(installed.map(rowOf)),
     options,
     page: `${server.url}${SELF}/dist/page.js`,
   });
@@ -334,5 +334,42 @@ describe('sudo approvals', () => {
     const asked = await page.evaluate(() => globalThis.sliccApprovals());
     assert.equal(asked.length, 2);
     assert.equal(asked[0].user, 'user');
+  });
+});
+
+describe('users', () => {
+  test("a non-root seven user is the guest's user, and gets no sudo from the image", async (t) => {
+    const why = skipWithout(ENGINE, ALPINE, DEBIAN);
+    if (why) return t.skip(why);
+    const { sh, page } = await boot(t, [ENGINE, ALPINE, DEBIAN]);
+    const as = { user: 'tester', cwd: '/tmp' };
+    const bare = await sh('linux /home/t/elf-static ids', as);
+    assert.equal(bare.stdout, 'uid=1000 gid=1000\n', bare.stderr);
+    const alpine = await sh(
+      'linux /home/t/elf-musl ids; linux sudo -n id -u; echo "status=$?"',
+      as
+    );
+    assert.match(alpine.stdout, /^uid=1000 gid=1000\n/, alpine.stderr);
+    assert.match(alpine.stdout, /status=1\n$/);
+    assert.doesNotMatch(alpine.stdout, /^0$/m);
+    const debian = await sh('linux /home/t/elf-glibc ids', as);
+    assert.equal(debian.stdout, 'uid=1000 gid=1000\n', debian.stderr);
+    const guestSudo = await page.evaluate(() =>
+      globalThis.sliccGuest({ distro: 'debian', script: 'sudo -n id -u; echo "status=$?"' })
+    );
+    assert.match(guestSudo.stdout, /^status=1\n$/);
+    assert.match(guestSudo.stderr, /password is required/);
+    const root = await sh('linux sudo -n id -u; linux ./elf-glibc ids');
+    assert.equal(root.stdout, '0\nuid=0 gid=0\n', root.stderr);
+  });
+
+  test('a command by name is refused when the image was built for another unkernel', async (t) => {
+    if (skipWithout(ENGINE, ALPINE)) return t.skip(skipWithout(ENGINE, ALPINE));
+    const stale = (rows) =>
+      rows.map((row) => (row.rootfs ? { ...row, rootfs: { ...row.rootfs, abi: 3 } } : row));
+    const { sh } = await boot(t, [ENGINE, ALPINE], {}, stale);
+    const done = await sh('linux uname -m; echo "status=$?"');
+    assert.match(done.stdout, /status=126/);
+    assert.match(done.stderr, /is built for unkernel ABI 3 .* has ABI 4/);
   });
 });
