@@ -15,6 +15,13 @@ export const DEBIAN = '@ai-ecoverse/slicc-debian';
 export const BOX64 = '@ai-ecoverse/slicc-box64';
 export const PAM = '@ai-ecoverse/unkernel-pam-slicc';
 export const PACKAGES = [ENGINE, ALPINE, DEBIAN, BOX64, PAM];
+export const PAYLOAD = {
+  [ENGINE]: 'dist/web.mjs',
+  [ALPINE]: 'rootfs/alpine.erofs',
+  [DEBIAN]: 'rootfs/debian.erofs',
+  [BOX64]: 'layer/box64.erofs',
+  [PAM]: 'lib/aarch64-linux-gnu/security/pam_slicc.so',
+};
 
 const packed = (stdout) => {
   const out = JSON.parse(stdout);
@@ -71,7 +78,9 @@ export async function packages({ from = process.env.SLICC_LINUX_PACKAGES } = {})
   const dirs = { [SELF]: await unpack(await pack(), SELF) };
   for (const name of PACKAGES) {
     const tarball = from ? tarballOf(name, from) : await fromRegistry(name);
-    if (tarball) dirs[name] = await unpack(tarball, name);
+    if (!tarball) continue;
+    const dir = await unpack(tarball, name);
+    if (existsSync(join(dir, PAYLOAD[name]))) dirs[name] = dir;
   }
   return dirs;
 }
