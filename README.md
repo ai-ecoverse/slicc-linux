@@ -102,7 +102,7 @@ With `"pam": true`, `@ai-ecoverse/unkernel-pam-slicc` installed and a host that 
 
 ## For slicc-windows: `guest()`
 
-`dist/page.js` also exports `guest(options)`. Imported from `host.files('@ai-ecoverse/slicc-linux', 'dist/page.js')`, it is the same module instance seven activated, so it shares its boxes. It waits for `activate()`.
+`dist/page.js` also exports `guest(options)`. Imported from `host.files('@ai-ecoverse/slicc-linux', 'dist/page.js')`, with or without bios's `?v=` query, it shares the boxes of the instance seven activated: the activation is kept on `globalThis` under `Symbol.for('@ai-ecoverse/slicc-linux/page')`. It waits for `activate()` up to `waitMs` (30 s), then rejects with `code` 126.
 
 ```js
 const linux = await guest({ distro: 'debian', box64: true, layers: ['wine64'] });
