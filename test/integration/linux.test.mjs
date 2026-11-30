@@ -10,6 +10,7 @@ import {
   ENGINE,
   listFiles,
   manifests,
+  PAM,
   packages,
   root,
   SELF,
@@ -310,5 +311,28 @@ describe('network and guest()', () => {
     );
     assert.equal(missing.code, 126);
     assert.match(missing.error, /wine64/);
+  });
+});
+
+describe('sudo approvals', () => {
+  test('guest sudo asks the host and runs only when approved', async (t) => {
+    const why = skipWithout(ENGINE, DEBIAN, PAM);
+    if (why) return t.skip(why);
+    const { page } = await boot(t, [ENGINE, DEBIAN, PAM], { pam: true });
+    const denied = await page.evaluate(() =>
+      globalThis.sliccGuest({ distro: 'debian', script: 'sudo id -u; echo "status=$?"' })
+    );
+    assert.match(denied.stdout, /status=1/);
+    assert.match(denied.stderr, /approval denied/);
+    await page.evaluate(() => {
+      globalThis.sliccAnswer = 'once';
+    });
+    const allowed = await page.evaluate(() =>
+      globalThis.sliccGuest({ distro: 'debian', script: 'sudo id -u' })
+    );
+    assert.equal(allowed.stdout.trim(), '0', allowed.stderr);
+    const asked = await page.evaluate(() => globalThis.sliccApprovals());
+    assert.equal(asked.length, 2);
+    assert.equal(asked[0].user, 'user');
   });
 });

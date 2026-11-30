@@ -1,7 +1,7 @@
 import { execFile } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { mkdir, rm } from 'node:fs/promises';
-import { join, resolve } from 'node:path';
+import { delimiter, join, resolve } from 'node:path';
 import { promisify } from 'node:util';
 
 const run = promisify(execFile);
@@ -13,7 +13,8 @@ export const ENGINE = '@ai-ecoverse/wasm-unkernel';
 export const ALPINE = '@ai-ecoverse/slicc-alpine';
 export const DEBIAN = '@ai-ecoverse/slicc-debian';
 export const BOX64 = '@ai-ecoverse/slicc-box64';
-export const PACKAGES = [ENGINE, ALPINE, DEBIAN, BOX64];
+export const PAM = '@ai-ecoverse/unkernel-pam-slicc';
+export const PACKAGES = [ENGINE, ALPINE, DEBIAN, BOX64, PAM];
 
 const packed = (stdout) => {
   const out = JSON.parse(stdout);
@@ -21,7 +22,15 @@ const packed = (stdout) => {
 };
 const short = (name) => name.replace(/^@ai-ecoverse\//, 'ai-ecoverse-');
 
-function tarballOf(name, dir) {
+function tarballOf(name, dirs) {
+  for (const dir of String(dirs ?? '').split(delimiter)) {
+    const found = tarballIn(name, dir);
+    if (found) return found;
+  }
+  return null;
+}
+
+function tarballIn(name, dir) {
   if (!dir || !existsSync(dir)) return null;
   const found = readdirSync(dir)
     .filter((file) => file.startsWith(`${short(name)}-`) && file.endsWith('.tgz'))

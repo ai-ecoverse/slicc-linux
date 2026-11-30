@@ -121,14 +121,24 @@ It rejects with `code` 126 and the `explain()` text when the image, box64 or the
 
 ## Tests
 
-`npm test` runs `test/integration/linux.test.mjs` in Chrome (slicc-shared-web's harness). The page `test/integration/page/` is a small host: it boots slicc-kernel on OPFS with the `linux` facade, installs bash, coreutils, the TLS engine and the packed `slicc-linux`, serves the other packages with Range support from `test/integration/serve.mjs`, and activates `dist/page.js`. The packages come from `SLICC_LINUX_PACKAGES` (a directory of `npm pack` tarballs) or the registry; tests whose packages are missing are skipped. `SLICC_KERNEL_TARBALL` replaces slicc-kernel with a build that has binfmt rules, for the direct-exec tests.
+`npm test` runs `test/integration/linux.test.mjs` in Chrome (slicc-shared-web's harness). The page `test/integration/page/` is a small host: it boots slicc-kernel on OPFS with the `linux` facade, installs bash, coreutils, the TLS engine and the packed `slicc-linux`, serves the other packages with Range support from `test/integration/serve.mjs`, and activates `dist/page.js`. The packages come from `SLICC_LINUX_PACKAGES` (directories of `npm pack` tarballs, separated like `PATH`) or the registry; tests whose packages are missing are skipped. `SLICC_KERNEL_TARBALL` replaces slicc-kernel with a build that has binfmt rules, for the direct-exec tests.
 
 - missing pieces: no kernel, no Alpine image, no Debian or box64, a file that isn't ELF;
 - a static aarch64 program without an image: stdout, stderr and exit codes, a pipe of 20,000 lines through two of them, `argv`, signals both ways, Ctrl-C on a terminal (130) and the terminal's size;
 - a musl program in Alpine, a glibc one in Debian, an x86-64 one through box64;
 - binfmt: `./tool` straight from bash, through a symlink, in a pipe, the missing-image message, x86-64;
 - the network: curl over http and https in a worker box with seven's CA as the issuer, a refused ssh port, the transparent inline box;
-- `guest()`: the Debian box with box64, a missing layer.
+- `guest()`: the Debian box with box64, a missing layer;
+- sudo approvals: a denied and an approved `sudo id -u` in the Debian guest, through the host's `approve`.
+
+`test/integration/bios.test.mjs` runs the packed runtime inside seven itself. It needs a slicc-bios checkout that hosts runtimes (`SLICC_BIOS_DIR`) and a binfmt kernel, and runs from that checkout, whose harness serves relative paths:
+
+```sh
+cd "$SLICC_BIOS_DIR" && SLICC_BIOS_DIR=$PWD SLICC_KERNEL_TARBALL=… SLICC_LINUX_PACKAGES=… \
+  node --test --test-global-setup=test/integration/global.mjs <slicc-linux>/test/integration/bios.test.mjs
+```
+
+It installs the tarballs into `/opt/slicc/runtimes/node_modules` through bios's installer client, refreshes `sliccRuntimes`, and checks that the runtime's binfmt rules win over bios's stubs, that `./elf-static` runs from bash and pipes, that `./elf-glibc` names `slicc-debian` when it is missing, and that glibc and x86-64 programs run once Debian and box64 are installed.
 
 The fixtures in `test/integration/fixtures/elf/` are built from `elf-tool.c` with zig 0.16: `zig cc -target aarch64-linux-musl -static -Os -s` (`elf-static`), `-target aarch64-linux-musl -dynamic` (`elf-musl`), `-target aarch64-linux-gnu.2.17` (`elf-glibc`) and `-target x86_64-linux-gnu.2.17` (`elf-x86-64`).
 

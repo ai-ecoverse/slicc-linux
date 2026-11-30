@@ -9,7 +9,7 @@ import {
   proxyNetwork,
 } from '/node_modules/@ai-ecoverse/slicc-runtime/src/network.mjs';
 
-const state = { kernel: null, client: null, page: null, logs: [], terminals: [] };
+const state = { kernel: null, client: null, page: null, logs: [], terminals: [], approvals: [] };
 
 async function write(root, path, body, mode) {
   const names = path.split('/').filter(Boolean);
@@ -52,6 +52,10 @@ function hostOf(root, { base, installed, runtimes }) {
     storage: localStorage,
     log: (line) => state.logs.push(line),
     runtimes: async () => runtimes,
+    approve: async (request) => {
+      state.approvals.push(request);
+      return globalThis.sliccAnswer ?? 'deny';
+    },
   };
 }
 
@@ -103,6 +107,8 @@ globalThis.sliccTerminal = async (script, { cwd = '/home/t', cols = 90, rows = 3
 globalThis.sliccTerminalState = (id) => ({ ...state.terminals[id].out });
 globalThis.sliccTerminalWrite = (id, text) => state.terminals[id].terminal.write(text);
 globalThis.sliccLogs = () => [...state.logs];
+globalThis.sliccApprovals = () =>
+  state.approvals.map((r) => ({ user: r.user, command: r.command }));
 globalThis.sliccGuest = async (options) => {
   const linux = await state.module.guest(options);
   const done = await linux.exec('sh', ['-c', options.script], { user: options.user ?? 'user' });
