@@ -57,7 +57,7 @@
     },
     "runtime": {
       "id": "linux",
-      "label": "Linux (unkernel)",
+      "label": "Linux",
       "page": "./dist/page.js",
       "facade": {
         "name": "linux",

@@ -18,7 +18,7 @@ Static aarch64 programs need only `wasm-unkernel`.
 
 - `slicc.commands`: `linux` and `linux-binfmt`, one JS command (`dist/linux.mjs`).
 - `slicc.binfmt`: the rules `elf-aarch64` and `elf-x86-64` (ELF64, little-endian, `e_type` `EXEC` or `DYN`, `e_machine` 183 or 62), both naming `linux-binfmt` with `preserveArgv0`. slicc-kernel scans command roots in order and the first that names an id wins, so these rules beat seven's `/os/runtimes` stubs once the package is installed.
-- `slicc.runtime`: id `linux`, label `Linux (unkernel)`, page module `dist/page.js`, facade `linux` on port 7401.
+- `slicc.runtime`: id `linux`, label `Linux`, page module `dist/page.js`, facade `linux` on port 7401.
 
 `dist/` is built from `src/` by slicc-runtime's bundler (`npm run build`, also at `prepack` and `pretest`), since JS commands and page modules must be single files without bare imports. unkernel itself is not bundled: the page imports `dist/web.mjs` of the installed `wasm-unkernel` when it first boots a box.
 
