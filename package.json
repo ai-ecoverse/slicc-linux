@@ -98,6 +98,6 @@
     "semantic-release": "26.0.1"
   },
   "dependencies": {
-    "@ai-ecoverse/wasm-unkernel": "0.2.0-261127-3b71fa5-1"
+    "@ai-ecoverse/wasm-unkernel": "0.2.0-261128-df6d726-1"
   }
 }
