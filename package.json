@@ -85,7 +85,7 @@
     "release": "semantic-release"
   },
   "devDependencies": {
-    "@ai-ecoverse/slicc-cdp": "2.17.5",
+    "@ai-ecoverse/slicc-cdp": "2.17.6",
     "@ai-ecoverse/slicc-kernel": "1.205.4",
     "@ai-ecoverse/slicc-runtime": "1.0.11",
     "@ai-ecoverse/slicc-shared-web": "3.17.0",
