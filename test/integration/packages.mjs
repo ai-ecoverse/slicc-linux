@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
-import { mkdir, rm } from 'node:fs/promises';
+import { appendFile, cp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { delimiter, join, resolve } from 'node:path';
 import { promisify } from 'node:util';
 
@@ -22,6 +22,9 @@ export const PAYLOAD = {
   [BOX64]: 'layer/box64.erofs',
   [PAM]: 'lib/aarch64-linux-gnu/security/pam_slicc.so',
 };
+
+const PINNED = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')).dependencies[ENGINE];
+const VERSIONS = { [ENGINE]: PINNED, [ALPINE]: PINNED, [DEBIAN]: PINNED };
 
 const packed = (stdout) => {
   const out = JSON.parse(stdout);
@@ -65,8 +68,7 @@ async function fromRegistry(name) {
   const dir = join(cache, 'registry');
   await mkdir(dir, { recursive: true });
   try {
-    const { stdout: latest } = await run('npm', ['view', name, 'version']);
-    const version = latest.trim();
+    const version = VERSIONS[name] ?? (await run('npm', ['view', name, 'version'])).stdout.trim();
     if (!version || version === '0.0.0') return null;
     const known = join(dir, `${short(name)}-${version}.tgz`);
     if (existsSync(known)) return known;
@@ -110,6 +112,20 @@ export function listFiles(dir, prefix = '') {
     if (entry.isDirectory()) out.push(...listFiles(dir, rel));
     else out.push(rel);
   }
+  return out;
+}
+
+export async function sdkCopy(dir, version) {
+  const out = join(cache, `sdk-${version}`);
+  await rm(out, { recursive: true, force: true });
+  await cp(dir, out, { recursive: true });
+  const manifest = JSON.parse(await readFile(join(out, 'package.json'), 'utf8'));
+  await writeFile(join(out, 'package.json'), JSON.stringify({ ...manifest, version }));
+  for (const rel of listFiles(join(out, 'dist')).filter((name) => name.endsWith('.mjs')))
+    await appendFile(
+      join(out, 'dist', rel),
+      `\n(globalThis.sliccSdk ??= []).push(${JSON.stringify(`${version} ${rel}`)});\n`
+    );
   return out;
 }
 

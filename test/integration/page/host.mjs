@@ -59,6 +59,16 @@ function hostOf(root, { base, installed, runtimes }) {
   };
 }
 
+async function start(root, config) {
+  state.module = await import(config.page);
+  state.page = await state.module.activate(hostOf(root, config));
+}
+
+globalThis.sliccUpdate = async (config) => {
+  await state.page.stop();
+  await start(await navigator.storage.getDirectory(), config);
+};
+
 globalThis.sliccBoot = async (config) => {
   const root = await navigator.storage.getDirectory();
   const modes = await seed(root, config.files);
@@ -72,9 +82,7 @@ globalThis.sliccBoot = async (config) => {
   });
   for (const [path, mode] of modes) await state.kernel.chmod(path, mode);
   await state.kernel.users.add({ name: 'tester' });
-  const page = await import(config.page);
-  state.module = page;
-  state.page = await page.activate(hostOf(root, config));
+  await start(root, config);
   return true;
 };
 
