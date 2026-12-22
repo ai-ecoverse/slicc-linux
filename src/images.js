@@ -1,4 +1,4 @@
-import { explain, explainMismatch, matches } from '@ai-ecoverse/slicc-runtime/explain';
+import { explain, explainMismatch, matches, PACKAGES } from '@ai-ecoverse/slicc-runtime/explain';
 
 export const UNKERNEL = '@ai-ecoverse/wasm-unkernel';
 export const SELF = '@ai-ecoverse/slicc-linux';
@@ -149,6 +149,21 @@ export function choose(info, installed, { running = new Set(), settings = {} } =
   return distro === 'none' ? { distro } : distroOf(installed, distro);
 }
 
+const newer = (a, b) => String(a).localeCompare(String(b), 'en', { numeric: true }) > 0;
+
+function mismatched(argv0, { image, engine }) {
+  const [what] = explainMismatch({ argv0, image, engine }).split('\n');
+  const row = `Install / Update → Optional packages → ${PACKAGES[IMAGES[image.distro]].label}`;
+  const add = `pnpm add -g ${image.name}@${engine.version}`;
+  const advice = newer(image.version, engine.version)
+    ? [
+        `  To go back to the image that fits: ${row} → Remove, then: ${add}`,
+        `  Or update Linux in Install / Update: a newer ${SELF} may fit the newer image.`,
+      ]
+    : [`  To get the image that fits: ${row} → Update, or: ${add}`];
+  return [what, ...advice, ''].join('\n');
+}
+
 export function messageOf(choice, context) {
   return explained(choice, context) ?? `${context.argv0}: the Linux box can't run this program\n`;
 }
@@ -161,12 +176,7 @@ function explained(choice, { argv0, info, installed }) {
       needs: ['slicc-linux', ENGINE],
       installed: present(installed),
     });
-  if (choice.mismatch)
-    return explainMismatch({
-      argv0,
-      image: choice.mismatch.image,
-      engine: choice.mismatch.engine,
-    });
+  if (choice.mismatch) return mismatched(argv0, choice.mismatch);
   if (choice.refusal?.needs)
     return explain({
       argv0,

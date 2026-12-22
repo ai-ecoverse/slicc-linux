@@ -3,6 +3,7 @@ import { linuxBox } from './box.js';
 import { kernelChmod, kernelMeta, kernelNotice, opfsFs } from './fs.js';
 import { choose, inventory, layersFor, merged, messageOf, probe, UNKERNEL } from './images.js';
 import { PAM_PACKAGE, pamPath, sudoApprovals } from './pam.js';
+import { loadSdk } from './sdk.js';
 
 export const OPTIONS_KEY = 'slicc-linux';
 export const DISTROS = ['none', 'alpine', 'debian'];
@@ -100,7 +101,15 @@ export function createLinux(host, { load, scope = globalThis, now = () => Date.n
   const notice = kernelNotice(client);
   const boxes = new Map();
   const busy = new Map();
-  const unkernel = cached(() => load(host.files(UNKERNEL, 'dist/web.mjs')));
+  const sdks = new Map();
+  const unkernel = (version) => {
+    if (!sdks.has(version))
+      sdks.set(
+        version,
+        cached(() => loadSdk(host.files(UNKERNEL, 'dist/web.mjs'), version, { load }))
+      );
+    return sdks.get(version)();
+  };
 
   const fs = (options) => opfsFs(host.root, { ...options, meta, chmod, notice });
   const listing = { at: -Infinity, value: null };
@@ -122,7 +131,7 @@ export function createLinux(host, { load, scope = globalThis, now = () => Date.n
     const image = installed.rootfs[distro];
     const layers = distro === 'none' ? [] : layersFor(distro, installed.layers);
     return linuxBox({
-      load: unkernel,
+      load: () => unkernel(installed.unkernel.version),
       distro: image ? { name: distro, url: String(host.files(image.pkg, image.image)) } : null,
       layers: layers.map((layer) => ({
         ...layer,

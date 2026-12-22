@@ -22,6 +22,8 @@ Static aarch64 programs need nothing more. The root images, box64 and the PAM mo
 
 `dist/` is built from `src/` by slicc-runtime's bundler (`npm run build`, also at `prepack` and `pretest`), since JS commands and page modules must be single files without bare imports. unkernel itself is not bundled: the page imports `dist/web.mjs` of the installed `wasm-unkernel` when it first boots a box.
 
+That import carries the kernel's version (`dist/web.mjs?v=<version>`), as bios does for page modules, so a page that stays open during an update gets the new SDK for the new kernel. The SDK is several files that import each other by plain paths, and a browser keeps every module it has loaded under its URL. So `src/sdk.js` reads those imports first and adds an import map that gives each of the SDK's modules the same `?v=`.
+
 ## Commands
 
 - `linux <program> [args…]`: runs a file of seven's by path (`linux ./tool`), or a guest program by name (`linux uname -a`, `linux apk add jq`).
@@ -56,7 +58,17 @@ When a piece is missing, the program exits 126 and the launcher prints slicc-run
 - a dynamic musl or glibc program without its image: names `slicc-alpine` or `slicc-debian`;
 - x86-64 without `slicc-debian` or `slicc-box64`: names those missing;
 - a dynamic linker in neither image, or a machine other than aarch64 and x86-64: says seven can't run it;
-- an image whose `abi` or `base` differs from `wasm-unkernel`'s: `explainMismatch()`, naming both packages, versions, ABIs and bases.
+- an image whose `abi` or `base` differs from `wasm-unkernel`'s: the first line of `explainMismatch()`, naming both packages, versions, ABIs and bases, then how to get the image that fits.
+
+`wasm-unkernel` comes only with slicc-linux, so the advice for a mismatch is about the image. The images are published with the kernel's version number, so the message names that exact version, never `latest`. For an image that is newer than the kernel:
+
+```
+./tool: the root image @ai-ecoverse/slicc-debian <newer> is built for unkernel ABI <n> (<base>), but @ai-ecoverse/wasm-unkernel <version> has ABI <m> (<base>).
+  To go back to the image that fits: Install / Update → Optional packages → Debian Linux root image → Remove, then: pnpm add -g @ai-ecoverse/slicc-debian@<version>
+  Or update Linux in Install / Update: a newer @ai-ecoverse/slicc-linux may fit the newer image.
+```
+
+Remove comes first because seven moves an image added with `pnpm add -g` into `/opt/slicc/runtimes` only when none is there or the one there is older. For an image that is older than the kernel, the message offers **Update** or the same `pnpm add -g` command.
 
 What's installed comes from `host.runtimes()` (`rootfs`, `layer` and `unkernel` fields), and from `host.files(pkg, 'package.json')` for the known packages, whichever answers.
 
@@ -121,7 +133,7 @@ It rejects with `code` 126 and the `explain()` text when the image, box64 or the
 
 ## Tests
 
-`npm test` runs `test/integration/linux.test.mjs` in Chrome (slicc-shared-web's harness). The page `test/integration/page/` is a small host: it boots slicc-kernel on OPFS with the `linux` facade, installs bash, coreutils, the TLS engine and the packed `slicc-linux`, serves the other packages with Range support from `test/integration/serve.mjs`, and activates `dist/page.js`. The packages come from `SLICC_LINUX_PACKAGES` (directories of `npm pack` tarballs, separated like `PATH`) and otherwise from the registry's `latest` (never a reserved `0.0.0` placeholder), and a package counts only when it has its payload; tests whose packages are missing are skipped. slicc-kernel is the devDependency (1.195.0 or later has the binfmt rules the direct-exec tests use); `SLICC_KERNEL_TARBALL` replaces it with a packed build.
+`npm test` runs `test/integration/linux.test.mjs` in Chrome (slicc-shared-web's harness). The page `test/integration/page/` is a small host: it boots slicc-kernel on OPFS with the `linux` facade, installs bash, coreutils, the TLS engine and the packed `slicc-linux`, serves the other packages with Range support from `test/integration/serve.mjs`, and activates `dist/page.js`. The packages come from `SLICC_LINUX_PACKAGES` (directories of `npm pack` tarballs, separated like `PATH`) and otherwise from the registry: `wasm-unkernel` at the version `package.json` pins, the two root images at that same version, and the others at `latest` (never a reserved `0.0.0` placeholder), and a package counts only when it has its payload; tests whose packages are missing are skipped. slicc-kernel is the devDependency (1.195.0 or later has the binfmt rules the direct-exec tests use); `SLICC_KERNEL_TARBALL` replaces it with a packed build.
 
 - missing pieces: no kernel, no Alpine image, no Debian or box64, a file that isn't ELF;
 - a static aarch64 program without an image: stdout, stderr and exit codes, a pipe of 20,000 lines through two of them, 20 MB through one, `argv`, signals both ways, Ctrl-C on a terminal (130) and the terminal's size;
@@ -129,7 +141,8 @@ It rejects with `code` 126 and the `explain()` text when the image, box64 or the
 - binfmt: `./tool` straight from bash, through a symlink, in a pipe, the missing-image message, x86-64;
 - the network: curl over http and https in a worker box with seven's CA as the issuer, a refused ssh port, the transparent inline box;
 - `guest()`: the Debian box with box64, a missing layer;
-- users: a non-root seven user runs as the guest's `user` in all three boxes and gets no sudo from the images, while seven's root does; a command by name is refused when the image's ABI doesn't match;
+- users: a non-root seven user runs as the guest's `user` in all three boxes and gets no sudo from the images, while seven's root does; an image older or newer than the kernel is refused with the exact image that fits, and both images exist at the kernel's version;
+- updates: a page left open while `wasm-unkernel` changes loads every module of the new SDK;
 - sudo approvals: a denied and an approved `sudo id -u` in the Debian guest, through the host's `approve`.
 
 `test/integration/bios.test.mjs` runs the packed runtime inside seven itself. It needs a slicc-bios checkout that hosts runtimes (`SLICC_BIOS_DIR`) and, until bios locks slicc-kernel 1.195.0 or later, that kernel packed (`SLICC_KERNEL_TARBALL`, for example `npm pack @ai-ecoverse/slicc-kernel@1.195.0`), and runs from that checkout, whose harness serves relative paths:

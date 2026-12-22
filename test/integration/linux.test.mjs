@@ -14,6 +14,7 @@ import {
   packages,
   root,
   SELF,
+  sdkCopy,
   unpackKernel,
 } from './packages.mjs';
 import { packageServer } from './serve.mjs';
@@ -69,8 +70,7 @@ function seedFiles() {
   return files;
 }
 
-function rowOf(name) {
-  const manifest = packed[name];
+function rowOf(name, manifest = packed[name]) {
   const slicc = manifest.slicc ?? {};
   return {
     name,
@@ -84,24 +84,27 @@ function rowOf(name) {
   };
 }
 
-async function boot(t, names, options = {}, rows = (list) => list) {
+async function boot(t, names, options = {}, rows = (list) => list, base = server.url) {
   const installed = [SELF, ...names.filter((name) => dirs[name])];
   const page = await chrome.page(t);
   await page.goto('/index.html');
   await page.until(() => document.title === 'ready');
   await page.evaluate((config) => globalThis.sliccBoot(config), {
-    base: server.url,
+    base,
     files: seedFiles(),
     installed,
-    runtimes: rows(installed.map(rowOf)),
+    runtimes: rows(installed.map((name) => rowOf(name))),
     options,
-    page: `${server.url}${SELF}/dist/page.js`,
+    page: `${base}${SELF}/dist/page.js`,
   });
   return {
     page,
     sh: (script, opts) => page.evaluate((s, o) => globalThis.sliccSh(s, o), script, opts ?? {}),
   };
 }
+
+const imageOf = (version, abi) => (rows) =>
+  rows.map((row) => (row.rootfs ? { ...row, version, rootfs: { ...row.rootfs, abi } } : row));
 
 const skipWithout = (...names) => {
   const absent = names.filter((name) => !dirs?.[name]);
@@ -365,13 +368,74 @@ describe('users', () => {
     assert.equal(root.stdout, '0\nuid=0 gid=0\n', root.stderr);
   });
 
-  test('a command by name is refused when the image was built for another unkernel', async (t) => {
+  test('an image older than the kernel is refused by name, with the exact image that fits', async (t) => {
     if (skipWithout(ENGINE, ALPINE)) return t.skip(skipWithout(ENGINE, ALPINE));
-    const stale = (rows) =>
-      rows.map((row) => (row.rootfs ? { ...row, rootfs: { ...row.rootfs, abi: 3 } } : row));
-    const { sh } = await boot(t, [ENGINE, ALPINE], {}, stale);
+    const { sh } = await boot(t, [ENGINE, ALPINE], {}, imageOf('0.0.1-1', 3));
     const done = await sh('linux uname -m; echo "status=$?"');
+    const { version, slicc } = packed[ENGINE];
     assert.match(done.stdout, /status=126/);
-    assert.match(done.stderr, /is built for unkernel ABI 3 .* has ABI 4/);
+    assert.equal(
+      done.stderr,
+      [
+        `uname: the root image ${ALPINE} 0.0.1-1 is built for unkernel ABI 3 (${slicc.unkernel.base}), but ${ENGINE} ${version} has ABI ${slicc.unkernel.abi} (${slicc.unkernel.base}).`,
+        `  To get the image that fits: Install / Update → Optional packages → Alpine Linux root image → Update, or: pnpm add -g ${ALPINE}@${version}`,
+        '',
+      ].join('\n')
+    );
+  });
+
+  test('an image newer than the kernel is refused with the way back to the one that fits', async (t) => {
+    if (skipWithout(ENGINE, DEBIAN)) return t.skip(skipWithout(ENGINE, DEBIAN));
+    const { sh } = await boot(t, [ENGINE, DEBIAN], {}, imageOf('99.0.0-1', 99));
+    const done = await sh('linux ./elf-glibc hello; echo "status=$?"');
+    const { version, slicc } = packed[ENGINE];
+    assert.match(done.stdout, /status=126/);
+    assert.equal(
+      done.stderr,
+      [
+        `./elf-glibc: the root image ${DEBIAN} 99.0.0-1 is built for unkernel ABI 99 (${slicc.unkernel.base}), but ${ENGINE} ${version} has ABI ${slicc.unkernel.abi} (${slicc.unkernel.base}).`,
+        `  To go back to the image that fits: Install / Update → Optional packages → Debian Linux root image → Remove, then: pnpm add -g ${DEBIAN}@${version}`,
+        `  Or update Linux in Install / Update: a newer ${SELF} may fit the newer image.`,
+        '',
+      ].join('\n')
+    );
+  });
+
+  test("the images the advice names exist at the kernel's version and fit it", () => {
+    const { version, slicc } = packed[ENGINE];
+    for (const name of [ALPINE, DEBIAN]) {
+      assert.equal(packed[name]?.version, version, name);
+      const { abi, base } = packed[name].slicc.rootfs;
+      assert.deepEqual({ abi, base }, { abi: slicc.unkernel.abi, base: slicc.unkernel.base });
+    }
+  });
+});
+
+describe('updates', () => {
+  test("a page left open during an update loads all of the new kernel's SDK", async (t) => {
+    if (skipWithout(ENGINE)) return t.skip(skipWithout(ENGINE));
+    const live = { ...dirs, [ENGINE]: await sdkCopy(dirs[ENGINE], '1.0.0') };
+    const own = await packageServer(live);
+    t.after(() => own.close());
+    const rows = (version) => [rowOf(SELF), rowOf(ENGINE, { ...packed[ENGINE], version })];
+    const { page, sh } = await boot(t, [ENGINE], {}, () => rows('1.0.0'), own.url);
+    const loaded = () => page.evaluate(() => (globalThis.sliccSdk ?? []).splice(0).sort());
+    const before = await sh('linux ./elf-static hello');
+    assert.equal(before.stdout, 'hello from aarch64 linux, 1 args\n', before.stderr);
+    const first = await loaded();
+    assert.ok(first.includes('1.0.0 web.mjs'), first.join());
+    live[ENGINE] = await sdkCopy(dirs[ENGINE], '2.0.0');
+    await page.evaluate((config) => globalThis.sliccUpdate(config), {
+      base: own.url,
+      installed: [SELF, ENGINE],
+      runtimes: rows('2.0.0'),
+      page: `${own.url}${SELF}/dist/page.js?v=2.0.0`,
+    });
+    const after = await sh('linux ./elf-static hello');
+    assert.equal(after.stdout, 'hello from aarch64 linux, 1 args\n', after.stderr);
+    assert.deepEqual(
+      await loaded(),
+      first.map((line) => line.replace('1.0.0', '2.0.0'))
+    );
   });
 });
