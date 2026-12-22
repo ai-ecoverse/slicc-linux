@@ -8,6 +8,7 @@ import {
   cache,
   DEBIAN,
   ENGINE,
+  lastRelease,
   listFiles,
   manifests,
   PAM,
@@ -84,7 +85,7 @@ function rowOf(name, manifest = packed[name]) {
   };
 }
 
-async function boot(t, names, options = {}, rows = (list) => list, base = server.url) {
+async function boot(t, names, options = {}, rows = (list) => list, base = server.url, query = '') {
   const installed = [SELF, ...names.filter((name) => dirs[name])];
   const page = await chrome.page(t);
   await page.goto('/index.html');
@@ -95,7 +96,7 @@ async function boot(t, names, options = {}, rows = (list) => list, base = server
     installed,
     runtimes: rows(installed.map((name) => rowOf(name))),
     options,
-    page: `${base}${SELF}/dist/page.js`,
+    page: `${base}${SELF}/dist/page.js${query}`,
   });
   return {
     page,
@@ -411,6 +412,17 @@ describe('users', () => {
   });
 });
 
+describe('devices', () => {
+  test("a guest gets no serial port, USB, camera, Bluetooth or sound card of the browser's", async (t) => {
+    if (skipWithout(ENGINE, ALPINE)) return t.skip(skipWithout(ENGINE, ALPINE));
+    const { sh } = await boot(t, [ENGINE, ALPINE]);
+    const found = await sh(
+      "linux sh -c 'ls -d /dev/ttyACM* /dev/ttyUSB* /dev/bus/usb /dev/video* /dev/snd/pcm* /dev/dsp* /dev/fb* /dev/dri /sys/bus/usb/devices/* /sys/bus/platform/devices/kwbt /sys/class/video4linux/* /sys/class/sound/card* 2>/dev/null; echo end'"
+    );
+    assert.equal(found.stdout, 'end\n', found.stderr);
+  });
+});
+
 describe('updates', () => {
   test("a page left open during an update loads all of the new kernel's SDK", async (t) => {
     if (skipWithout(ENGINE)) return t.skip(skipWithout(ENGINE));
@@ -437,5 +449,41 @@ describe('updates', () => {
       await loaded(),
       first.map((line) => line.replace('1.0.0', '2.0.0'))
     );
+  });
+
+  async function open(t, live, names, version) {
+    const own = await packageServer(live);
+    t.after(() => own.close());
+    const rows = () => names.map((name) => rowOf(name, manifests(live)[name]));
+    const opened = await boot(t, names.slice(1), {}, rows, own.url, `?v=${version}`);
+    const update = (next, stamp) => {
+      Object.assign(live, next);
+      return opened.page.evaluate((config) => globalThis.sliccUpdate(config), {
+        base: own.url,
+        installed: names,
+        runtimes: rows(),
+        page: `${own.url}${SELF}/dist/page.js?v=${stamp}`,
+      });
+    };
+    return { ...opened, update };
+  }
+
+  test('a page left open updates from the last release to this one and keeps the guest', async (t) => {
+    if (skipWithout(ENGINE, ALPINE)) return t.skip(skipWithout(ENGINE, ALPINE));
+    const last = await lastRelease();
+    const names = [SELF, ENGINE, ALPINE];
+    const { sh, update } = await open(t, { ...last }, names, 'last');
+    const before = await sh('linux ./elf-musl hello; linux sh -c "echo kept > /etc/kept; sync"');
+    assert.equal(before.stdout, 'hello from aarch64 linux, 1 args\n', before.stderr);
+    const old = await sh('linux uname -r');
+    await update(Object.fromEntries(names.map((name) => [name, dirs[name]])), 'next');
+    const after = await sh('linux ./elf-static hello; linux ./elf-musl hello; linux cat /etc/kept');
+    assert.equal(
+      after.stdout,
+      `${'hello from aarch64 linux, 1 args\n'.repeat(2)}kept\n`,
+      after.stderr
+    );
+    const now = await sh('linux uname -r');
+    t.diagnostic(`${old.stdout.trim()} → ${now.stdout.trim()}`);
   });
 });

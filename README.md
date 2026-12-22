@@ -75,6 +75,7 @@ What's installed comes from `host.runtimes()` (`rootfs`, `layer` and `unkernel` 
 ## The box
 
 - **Boot:** `createKernel({ distro, worker: true, cpus, disks, mounts, net })` of the installed unkernel. A worker box takes `min(4, hardwareConcurrency)` CPUs when the page is cross-origin isolated, one otherwise.
+- **Devices:** none of the browser's. unkernel attaches serial ports, USB, Bluetooth, a camera, a microphone, sound or a display only when `createKernel` is asked for them, and slicc-linux asks for none.
 - **Files:** seven's OPFS root is mounted at `/mnt/slicc` over 9p (`src/fs.js`). Modes, owners and symlinks come from seven's kernel (`lstat`, `readlink` through a kernel client, cached for a second); a guest `chmod` goes to seven's kernel; every guest write posts `postFsNotice`. `/os`, `/.slicc` and `/.slicc-unlinked` are hidden.
 - **Paths:** with an image, every top-level directory of the root that the image doesn't own (`/home`, `/tmp`, `/opt`, `/workspace`, …) is bind-mounted at the same path, so the program, its cwd and paths in its arguments are the same in both worlds. Other paths are at `/mnt/slicc/<path>`. `HOME`, `PWD` and `TMPDIR` are mapped the same way.
 - **Environment:** the caller's, without `PATH`, `SHELL`, `PNPM_HOME`, `LD_*`, `OLDPWD`, seven's proxy and CA variables and the `SLICC_*_URL` facades, plus `SLICC_LINUX=1` and the guest's own network variables.
@@ -141,8 +142,9 @@ It rejects with `code` 126 and the `explain()` text when the image, box64 or the
 - binfmt: `./tool` straight from bash, through a symlink, in a pipe, the missing-image message, x86-64;
 - the network: curl over http and https in a worker box with seven's CA as the issuer, a refused ssh port, the transparent inline box;
 - `guest()`: the Debian box with box64, a missing layer;
-- users: a non-root seven user runs as the guest's `user` in all three boxes and gets no sudo from the images, while seven's root does; an image older or newer than the kernel is refused with the exact image that fits, and both images exist at the kernel's version;
-- updates: a page left open while `wasm-unkernel` changes loads every module of the new SDK;
+- users: a non-root seven user runs as the guest's `user` in all three boxes and gets no sudo from the images, while seven's root does; an image older or newer than the kernel is refused with the exact image that fits, and both images exist at the kernel's version (this one fails instead of skipping when they aren't on npm yet, so a kernel update can't be merged before its images);
+- devices: a guest sees no serial port, USB, camera, Bluetooth, sound card or display;
+- updates: a page left open while `wasm-unkernel` changes loads every module of the new SDK, and one left open since the last release on npm changes to this one with the guest's files kept;
 - sudo approvals: a denied and an approved `sudo id -u` in the Debian guest, through the host's `approve`.
 
 `test/integration/bios.test.mjs` runs the packed runtime inside seven itself. It needs a slicc-bios checkout that hosts runtimes (`SLICC_BIOS_DIR`) and, until bios locks slicc-kernel 1.195.0 or later, that kernel packed (`SLICC_KERNEL_TARBALL`, for example `npm pack @ai-ecoverse/slicc-kernel@1.195.0`), and runs from that checkout, whose harness serves relative paths:

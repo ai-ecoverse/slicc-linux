@@ -64,7 +64,7 @@ async function pack() {
   return join(dir, packed(stdout));
 }
 
-async function fromRegistry(name) {
+async function fromRegistry(name, wanted = VERSIONS[name]) {
   const dir = join(cache, 'registry');
   await mkdir(dir, { recursive: true });
   try {
@@ -94,6 +94,18 @@ export async function packages({ from = process.env.SLICC_LINUX_PACKAGES } = {})
     if (existsSync(join(dir, PAYLOAD[name]))) dirs[name] = dir;
   }
   return dirs;
+}
+
+export async function lastRelease() {
+  const into = async (name, version) => unpack(await fromRegistry(name, version), `last/${name}`);
+  const own = await into(SELF);
+  const { dependencies } = JSON.parse(readFileSync(join(own, 'package.json'), 'utf8'));
+  const version = dependencies[ENGINE];
+  return {
+    [SELF]: own,
+    [ENGINE]: await into(ENGINE, version),
+    [ALPINE]: await into(ALPINE, version),
+  };
 }
 
 export function manifests(dirs) {
