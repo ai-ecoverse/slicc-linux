@@ -27,7 +27,8 @@ jobs:
     with:
       test-glob: test/integration/*.test.mjs
       shards: 1
-      timeout-minutes: 40
+      timeout-minutes: 90
+      test: PROBE_FROM=1.0.1 node --test --test-concurrency=1 --test-timeout=1700000 test/integration/published.test.mjs
       review-prompt: |
         SLICC-LINUX
 
