@@ -68,8 +68,15 @@ test('seven updates from the last release to the published packages, from the re
     'hello from aarch64 linux, 1 args\nhello from x86-64 linux, 1 args\n',
     more.stderr
   );
+  const status = await page.evaluate(() =>
+    document
+      .querySelector('slicc-app')
+      .model.updates.packages()
+      .map(({ id, version }) => `${id} ${version}`)
+  );
+  console.log(`PROBE installed ${status.join(', ')}`);
   await run(
-    'installed',
-    'cd /opt/slicc/runtimes/node_modules/@ai-ecoverse && grep \'"version"\' */package.json'
+    'kernel',
+    'cat /opt/slicc/runtimes/node_modules/@ai-ecoverse/wasm-unkernel/package.json'
   );
 });
