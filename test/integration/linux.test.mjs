@@ -472,6 +472,9 @@ describe('updates', () => {
     if (skipWithout(ENGINE, ALPINE)) return t.skip(skipWithout(ENGINE, ALPINE));
     const last = await lastRelease();
     const names = [SELF, ENGINE, ALPINE];
+    const released = manifests(last);
+    const pin = released[SELF].dependencies[ENGINE];
+    assert.deepEqual([released[ENGINE].version, released[ALPINE].version], [pin, pin]);
     const { sh, update } = await open(t, { ...last }, names, 'last');
     const before = await sh('linux ./elf-musl hello; linux sh -c "echo kept > /etc/kept; sync"');
     assert.equal(before.stdout, 'hello from aarch64 linux, 1 args\n', before.stderr);

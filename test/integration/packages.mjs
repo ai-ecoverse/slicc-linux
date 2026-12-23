@@ -68,7 +68,7 @@ async function fromRegistry(name, wanted = VERSIONS[name]) {
   const dir = join(cache, 'registry');
   await mkdir(dir, { recursive: true });
   try {
-    const version = VERSIONS[name] ?? (await run('npm', ['view', name, 'version'])).stdout.trim();
+    const version = wanted ?? (await run('npm', ['view', name, 'version'])).stdout.trim();
     if (!version || version === '0.0.0') return null;
     const known = join(dir, `${short(name)}-${version}.tgz`);
     if (existsSync(known)) return known;
