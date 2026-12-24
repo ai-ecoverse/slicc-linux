@@ -82,6 +82,11 @@ globalThis.sliccLeave = async (name) => {
 globalThis.sliccDisks = async () =>
   (await indexedDB.databases()).map(({ name }) => name).filter((name) => /^kwdisk:/.test(name));
 
+globalThis.sliccTeam = async (name, joins) => {
+  await state.kernel.groups.add('team', { gid: 4321 });
+  await state.kernel.groups[joins ? 'addMember' : 'removeMember']('team', name);
+};
+
 globalThis.sliccRestart = () => globalThis.sliccUpdate(state.config);
 
 globalThis.sliccBoot = async (config) => {

@@ -71,16 +71,24 @@ export function lockScript(image, own = false) {
   ].join('\n');
 }
 
-export function groupScript(groups) {
-  if (!groups.length) return '';
+const JOINED = '/etc/slicc-joined-groups';
+
+export function groupScript() {
   return [
     'set -e',
+    "sed -i '/^seven-[0-9]*:/d' /etc/group",
+    `for id in $(cat ${JOINED} 2>/dev/null); do`,
+    '  sed -i "/^[^:]*:[^:]*:$id:/{s/\\([:,]\\)user,/\\1/;s/,user\\$//;s/:user\\$/:/;}" /etc/group',
+    'done',
+    `: > ${JOINED}`,
     'for id in "$@"; do',
     '  if grep -q "^[^:]*:[^:]*:$id:" /etc/group; then',
-    '    sed -i "/^[^:]*:[^:]*:$id:/{/[:,]user\\(,\\|$\\)/!{s/[^:]$/&,/;s/$/user/;};}" /etc/group',
+    '    grep -q "^[^:]*:[^:]*:$id:\\(.*,\\)\\{0,1\\}user\\(,\\|\\$\\)" /etc/group && continue',
+    '    sed -i "/^[^:]*:[^:]*:$id:/{s/[^:]\\$/&,/;s/\\$/user/;}" /etc/group',
     '  else',
     '    echo "seven-$id:x:$id:user" >> /etc/group',
     '  fi',
+    `  echo "$id" >> ${JOINED}`,
     'done',
     '',
   ].join('\n');
@@ -212,7 +220,7 @@ export function linuxBox({
   async function prepare(vm, lock, files) {
     if (!(await runRoot(vm, lockScript(Boolean(distro), own), 'first setup', log)))
       throw new Error("it couldn't set up its users and mounts");
-    await runRoot(vm, groupScript(groups), 'groups', log, groups);
+    if (own) await runRoot(vm, groupScript(), 'groups', log, groups);
     const reserved = own ? new Set([...LINUX_RESERVED, 'root']) : LINUX_RESERVED;
     const shared = new Set(
       distro ? sharedDirs(await (files.top?.() ?? topNames(root)), reserved) : []

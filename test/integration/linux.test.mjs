@@ -217,6 +217,13 @@ describe('dynamic programs', () => {
     assert.match(os.stdout, /Alpine/);
   });
 
+  test('a program by name runs in an image, also after a static program', async (t) => {
+    if (skipWithout(ENGINE, ALPINE)) return t.skip(skipWithout(ENGINE, ALPINE));
+    const { sh } = await boot(t, [ENGINE, ALPINE]);
+    const done = await sh('linux ./elf-static hello; linux sed -n s/^ID=//p /etc/os-release');
+    assert.equal(done.stdout, 'hello from aarch64 linux, 1 args\nalpine\n', done.stderr);
+  });
+
   test('a glibc program runs in the Debian image', async (t) => {
     if (skipWithout(ENGINE, DEBIAN)) return t.skip(skipWithout(ENGINE, DEBIAN));
     const { sh } = await boot(t, [ENGINE, DEBIAN]);
@@ -357,6 +364,48 @@ describe('files', () => {
       'drwx------\n-rw-------\n-rw-r--r--\n-rwxr-xr-x\n600\n755\n644\n700\n644\n',
       done.stderr
     );
+  });
+
+  for (const [name, image] of [
+    ['Alpine', ALPINE],
+    ['Debian', DEBIAN],
+  ])
+    test(`a deleted or renamed file stays usable while it is open, in ${name}`, async (t) => {
+      if (skipWithout(ENGINE, image)) return t.skip(skipWithout(ENGINE, image));
+      const { sh } = await boot(t, [ENGINE, image]);
+      for (const user of ['root', 'cone']) {
+        const done = await sh(
+          "linux sh -c 'cd /tmp; exec 3>f 4<f; echo one >&3; rm f; echo two >&3; cat <&4; exec 3>g; mv g h; echo three >&3; exec 3>&-; cat h; rm h; ls f g h 2>/dev/null; echo old > f; exec 5<f; rm f; echo newer > f; rm f; cat <&5'; echo four > f; cat f; rm f",
+          { user, cwd: '/tmp' }
+        );
+        assert.equal(done.stdout, 'one\ntwo\nthree\nold\nfour\n', `${user}: ${done.stderr}`);
+      }
+    });
+
+  test('a file that root gives away in the guest is not user’s, also after a restart', async (t) => {
+    if (skipWithout(ENGINE, DEBIAN)) return t.skip(skipWithout(ENGINE, DEBIAN));
+    const { sh, page } = await boot(t, [ENGINE, DEBIAN]);
+    const cone = { user: 'cone', cwd: '/tmp' };
+    const given = await sh(
+      "linux sh -c 'umask 077; echo mine > /tmp/given; chown _apt:root /tmp/given; stat -c %U:%G /tmp/given; setpriv --reuid=_apt cat /tmp/given; echo root > /opt/roots; chown user:user /opt/roots; chmod 660 /opt/roots'; stat -c '%U %a' /tmp/given /opt/roots",
+      { cwd: '/tmp' }
+    );
+    assert.equal(given.stdout, '_apt:root\nmine\nroot 600\nroot 660\n', given.stderr);
+    for (const restarted of [false, true]) {
+      if (restarted) await page.evaluate(() => globalThis.sliccRestart());
+      const read = await sh('linux sh -c "id -u; cat /tmp/given; cat /opt/roots"', cone);
+      assert.equal(read.stdout, '1000\n', `restarted: ${restarted}`);
+      assert.equal(read.stderr.match(/ermission denied/g)?.length, 2, read.stderr);
+    }
+  });
+
+  test('apt-get installs a package in Debian', async (t) => {
+    if (skipWithout(ENGINE, DEBIAN)) return t.skip(skipWithout(ENGINE, DEBIAN));
+    const { sh } = await boot(t, [ENGINE, DEBIAN]);
+    const done = await sh(
+      `linux sh -c 'mkdir -p p/DEBIAN p/usr/bin; printf "Package: packed\\nVersion: 1\\nArchitecture: all\\nMaintainer: x <x@example.test>\\nDescription: x\\n" > p/DEBIAN/control; printf "#!/bin/sh\\necho packed\\n" > p/usr/bin/packed; chmod 755 p/usr/bin/packed; dpkg-deb -b p packed.deb >/dev/null && apt-get install -y ./packed.deb >/dev/null; packed'`
+    );
+    assert.equal(done.stdout, 'packed\n', done.stderr);
   });
 
   test('many new files in a row keep their modes in seven', async (t) => {
@@ -532,6 +581,21 @@ describe('users', () => {
       assert.ok(!(await disks()).includes(own), (await disks()).join());
       assert.ok((await disks()).some((disk) => disk.includes('-1002-scoop-two-')));
     });
+
+  test("the guest's user has the groups the user has in seven, and only those", async (t) => {
+    if (skipWithout(ENGINE, ALPINE)) return t.skip(skipWithout(ENGINE, ALPINE));
+    const { sh, page } = await boot(t, [ENGINE, ALPINE]);
+    const groups = async () => {
+      const done = await sh('linux id -G', { user: 'scoop-one', cwd: '/tmp' });
+      return done.stdout.trim().split(' ');
+    };
+    const image = await groups();
+    assert.ok(!image.includes('4321'), image.join());
+    for (const joins of [true, false]) {
+      await page.evaluate((on) => globalThis.sliccTeam('scoop-one', on), joins);
+      assert.deepEqual((await groups()).sort(), [...image, ...(joins ? ['4321'] : [])].sort());
+    }
+  });
 
   test('a program whose box stops says so, and nothing of the box stays', async (t) => {
     if (skipWithout(ENGINE, ALPINE)) return t.skip(skipWithout(ENGINE, ALPINE));

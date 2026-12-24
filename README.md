@@ -41,7 +41,7 @@ The page keeps one unkernel VM per root image, booted on first use and kept warm
 | dynamic, `PT_INTERP` `/lib/ld-musl-aarch64.so.1` | Alpine |
 | dynamic, `PT_INTERP` `/lib/ld-linux-aarch64.so.1` | Debian |
 | x86-64 | Debian with the box64 layer, run as `box64 <file>` with `BOX64_ARG0` set to `argv[0]` |
-| a guest program by name, or a script | a running box, else the `distro` setting if installed, else any installed image, else `none` |
+| a guest program by name, or a script | a running Alpine or Debian box, else the `distro` setting if installed, else any installed image, else `none` |
 
 Before it boots an image, for a file or for a command by name, it checks that the image's `slicc.rootfs` `abi` and `base` equal `wasm-unkernel`'s `slicc.unkernel`.
 
@@ -76,7 +76,7 @@ What's installed comes from `host.runtimes()` (`rootfs`, `layer` and `unkernel` 
 
 - **Boot:** `createKernel({ distro, worker: true, cpus, disks, mounts, net })` of the installed unkernel. A worker box takes `min(4, hardwareConcurrency)` CPUs when the page is cross-origin isolated, one otherwise.
 - **Devices:** none of the browser's. unkernel attaches serial ports, USB, Bluetooth, a camera, a microphone, sound or a display only when `createKernel` is asked for them, and slicc-linux asks for none.
-- **Files:** seven's OPFS root is mounted at `/mnt/slicc` over 9p (`src/fs.js`). Modes, owners and symlinks come from seven's kernel (`lstat`, `readlink` through a kernel client, cached for a second); a file it says nothing about is root's alone, and a file or folder that the guest makes where its `user` may write is `user`'s. A guest `chmod` goes to seven's kernel. Files have plain permissions (`rwx`) on both sides, and seven's tree and its bind mounts are mounted `nosuid,nodev`; every guest write posts `postFsNotice`. `/os`, `/.slicc` and `/.slicc-unlinked` are hidden.
+- **Files:** seven's OPFS root is mounted at `/mnt/slicc` over 9p (`src/fs.js`). Modes, owners and symlinks come from seven's kernel (`lstat`, `readlink` through a kernel client, cached for a second); a file it says nothing about is root's alone, and a file or folder that the guest makes where its `user` may write is `user`'s. A guest `chmod` goes to seven's kernel. Files have plain permissions (`rwx`) on both sides, and seven's tree and its bind mounts are mounted `nosuid,nodev`; every guest write posts `postFsNotice`. A file that is deleted while a guest program has it open stays usable for that program, in the page's memory, up to 512 MB for all such files. A `chown` in the guest isn't passed on to seven: the guest shows the new owner while the box runs, and giving a file to `user` changes nothing. `/os`, `/.slicc` and `/.slicc-unlinked` are hidden.
 - **Paths:** with an image, every top-level directory of the root that the image doesn't own (`/home`, `/tmp`, `/opt`, `/workspace`, …) is bind-mounted at the same path, so the program, its cwd and paths in its arguments are the same in both worlds. Other paths are at `/mnt/slicc/<path>`. `HOME`, `PWD` and `TMPDIR` are mapped the same way.
 - **Environment:** the caller's, without `PATH`, `SHELL`, `PNPM_HOME`, `LD_*`, `OLDPWD`, seven's proxy and CA variables and the `SLICC_*_URL` facades, plus `SLICC_LINUX=1` and the guest's own network variables.
 - **Users:** seven's root and the user `cone` (uid 1000) share one box per image: root is the guest's root, `cone` is the guest's `user` (uid 1000 too). Every other user of seven's has boxes of their own, as the guest's `user`; see [A box per user](#a-box-per-user). The user is the one seven's kernel names for the connection, never what the program says. The box without an image gets that account at boot. unkernel's images give `user` sudo without a password, so the shared image boxes take that away at boot (`/etc/sudoers.d/kw-user`, `/etc/doas.d/kw-user.conf`), as root and before any program runs, and refuse to boot if they can't. Only seven's root then gets guest root there without asking, through Debian's sudo or a doas rule for root on Alpine; `cone` needs the sudo approvals below.
@@ -141,7 +141,7 @@ linux.info;                                               // { state, distro, ne
 linux.restart();                                          // stop the box; the next call boots it again
 ```
 
-`stamp` is the kernel's stamp of the program that asks (`request.stamp`) and picks that user's box. Without it, `guest()` gives the box that root and `cone` share, and `linux.user()` refuses anyone else.
+`stamp` is the kernel's stamp of the program that asks (`request.stamp`) and picks that user's box. Call `guest()` for each program, since a user's box may have rested in between. Without it, `guest()` gives the box that root and `cone` share, and `linux.user()` refuses anyone else.
 
 It rejects with `code` 126 and the `explain()` text when the image, box64 or the kernel is missing, and with `layers` naming a layer that isn't installed.
 
