@@ -8,11 +8,13 @@ import {
   cache,
   DEBIAN,
   ENGINE,
+  fromRegistry,
   lastRelease,
   listFiles,
   manifests,
   PAM,
   packages,
+  releaseOf,
   root,
   SELF,
   sdkCopy,
@@ -462,10 +464,11 @@ describe('users', () => {
     );
   });
 
-  test("the images the advice names exist at the kernel's version and fit it", () => {
+  test("the images the advice names exist at the kernel's version, and every revision of it fits", async () => {
     const { version, slicc } = packed[ENGINE];
     for (const name of [ALPINE, DEBIAN]) {
-      assert.equal(packed[name]?.version, version, name);
+      assert.ok(await fromRegistry(name, version), `${name}@${version}`);
+      assert.equal(releaseOf(packed[name].version), releaseOf(version), name);
       const { abi, base } = packed[name].slicc.rootfs;
       assert.deepEqual({ abi, base }, { abi: slicc.unkernel.abi, base: slicc.unkernel.base });
     }
