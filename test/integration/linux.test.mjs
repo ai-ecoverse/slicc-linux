@@ -357,6 +357,15 @@ describe('files', () => {
     );
   });
 
+  test('many new files in a row keep their modes in seven', async (t) => {
+    if (skipWithout(ENGINE, ALPINE)) return t.skip(skipWithout(ENGINE, ALPINE));
+    const { sh } = await boot(t, [ENGINE, ALPINE]);
+    const done = await sh(
+      "mkdir m; cd m; linux sh -c 'i=0; while [ $i -lt 60 ]; do echo a > n$i; chmod 755 n$i; mv n$i r$i; mkdir -m 700 d$i; i=$((i+1)); done'; stat -c %a r* | sort | uniq -c; stat -c %a d* | sort | uniq -c"
+    );
+    assert.equal(done.stdout.replaceAll(/ +/g, ' '), ' 60 755\n 60 700\n', done.stderr);
+  });
+
   test("the guest shows a file's owner in seven", async (t) => {
     if (skipWithout(ENGINE, ALPINE)) return t.skip(skipWithout(ENGINE, ALPINE));
     const { sh } = await boot(t, [ENGINE, ALPINE]);
