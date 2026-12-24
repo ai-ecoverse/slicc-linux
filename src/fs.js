@@ -1,3 +1,5 @@
+import { openFiles } from './openfile.js';
+
 const kind = { FsError: null };
 
 const fail = (code, message) => new kind.FsError(code, message);
@@ -38,66 +40,6 @@ async function guarded(path, action) {
   }
 }
 
-function openFile(path, handle, flags, { setMode, attrOf, synced, saved }) {
-  let writable = null;
-  let writing = Promise.resolve();
-  const commit = async () => {
-    await writing;
-    if (!writable) return;
-    const open = writable;
-    writable = null;
-    await saved(path, () => open.close());
-  };
-  const writer = async () => {
-    writable ??= await handle.createWritable({ keepExistingData: true });
-    return writable;
-  };
-  return {
-    async read(offset, length) {
-      return guarded(path, async () => {
-        await commit();
-        const file = await handle.getFile();
-        return new Uint8Array(await file.slice(offset, offset + length).arrayBuffer());
-      });
-    },
-    ...(flags.write
-      ? {
-          write(offset, data) {
-            const step = writing.then(async () => {
-              const stream = await writer();
-              await stream.write({
-                type: 'write',
-                position: offset,
-                data: data.slice(),
-              });
-              return data.byteLength;
-            });
-            writing = step.catch(() => {});
-            return guarded(path, () => step);
-          },
-        }
-      : {}),
-    async getattr() {
-      await commit();
-      return guarded(path, () => attrOf(path, { kind: 'file', handle }));
-    },
-    async setattr(attr) {
-      if (attr.mode !== undefined) await setMode(path, attr.mode, 'file');
-      if (attr.size === undefined) return;
-      await guarded(path, async () => {
-        const stream = await writer();
-        await stream.truncate(attr.size);
-      });
-    },
-    fsync: () => guarded(path, commit),
-    close: () =>
-      guarded(path, async () => {
-        await commit();
-        await synced?.(path);
-      }),
-  };
-}
-
 function linkOps({ meta, hidden, key, owned, entry, attrOf }) {
   const linked = async (path) => {
     if (!meta || hidden.has(key(path))) return undefined;
@@ -125,7 +67,7 @@ function linkOps({ meta, hidden, key, owned, entry, attrOf }) {
   };
 }
 
-function mutations({ dir, entry, setMode, told, made, forget, carry, helpers }) {
+function mutations({ dir, entry, setMode, told, made, forget, carry, files }) {
   return {
     create: (path, mode) =>
       guarded(path, async () => {
@@ -146,12 +88,7 @@ function mutations({ dir, entry, setMode, told, made, forget, carry, helpers }) 
         told(path);
         await made(path);
         await setMode(path, mode, 'file');
-        return openFile(
-          path,
-          handle,
-          { read: true, write: true, truncate: false, append: false },
-          helpers
-        );
+        return files.open(path, handle, { write: true });
       }),
 
     mkdir: (path, mode) =>
@@ -176,6 +113,7 @@ function mutations({ dir, entry, setMode, told, made, forget, carry, helpers }) 
         const found = await entry(path);
         if (isDir && found.kind !== 'directory') throw fail('ENOTDIR', path);
         if (!isDir && found.kind === 'directory') throw fail('EISDIR', path);
+        await files.leave(path);
         await parent.removeEntry(names.at(-1));
         told(path);
         forget(path);
@@ -188,10 +126,14 @@ function mutations({ dir, entry, setMode, told, made, forget, carry, helpers }) 
         const parent = await dir(names.slice(0, -1));
         if (typeof found.handle.move !== 'function') throw fail('EXDEV', from);
         const existing = await entry(to).catch(() => null);
-        if (existing?.kind === 'file' && found.kind === 'file')
+        if (existing?.kind === 'file' && found.kind === 'file') {
+          await files.leave(to);
           await parent.removeEntry(names.at(-1));
+        }
         const carried = await carry(from, to, found.kind);
+        const moved = await files.moving(from, to);
         await found.handle.move(parent, names.at(-1));
+        moved(found.handle);
         told(from, to);
         await carried();
       }),
@@ -339,7 +281,7 @@ export function opfsFs(
     };
   }
 
-  const helpers = { setMode, attrOf, synced, saved };
+  const files = openFiles({ guarded, setMode, attrOf, synced, saved, key });
 
   return {
     ...linkOps({ meta, hidden, key, owned, entry, attrOf }),
@@ -363,12 +305,12 @@ export function opfsFs(
       guarded(path, async () => {
         const found = await entry(path);
         if (found.kind !== 'file') throw fail('EISDIR', path);
-        const file = openFile(path, found.handle, flags, helpers);
+        const file = files.open(path, found.handle, flags);
         if (flags.truncate && flags.write) await file.setattr({ size: 0 });
         return file;
       }),
 
-    ...mutations({ dir, entry, setMode, told, made, forget, carry, helpers }),
+    ...mutations({ dir, entry, setMode, told, made, forget, carry, files }),
 
     setattr: (path, attr) =>
       guarded(path, async () => {

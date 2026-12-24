@@ -359,6 +359,31 @@ describe('files', () => {
     );
   });
 
+  for (const [name, image] of [
+    ['Alpine', ALPINE],
+    ['Debian', DEBIAN],
+  ])
+    test(`a deleted or renamed file stays usable while it is open, in ${name}`, async (t) => {
+      if (skipWithout(ENGINE, image)) return t.skip(skipWithout(ENGINE, image));
+      const { sh } = await boot(t, [ENGINE, image]);
+      for (const user of ['root', 'cone']) {
+        const done = await sh(
+          "linux sh -c 'cd /tmp; exec 3>f 4<f; echo one >&3; rm f; echo two >&3; cat <&4; exec 3>g; mv g h; echo three >&3; exec 3>&-; cat h; rm h; ls f g h 2>/dev/null'; echo four > f; cat f; rm f",
+          { user, cwd: '/tmp' }
+        );
+        assert.equal(done.stdout, 'one\ntwo\nthree\nfour\n', `${user}: ${done.stderr}`);
+      }
+    });
+
+  test('apt-get installs a package in Debian', async (t) => {
+    if (skipWithout(ENGINE, DEBIAN)) return t.skip(skipWithout(ENGINE, DEBIAN));
+    const { sh } = await boot(t, [ENGINE, DEBIAN]);
+    const done = await sh(
+      `linux sh -c 'mkdir -p p/DEBIAN p/usr/bin; printf "Package: packed\\nVersion: 1\\nArchitecture: all\\nMaintainer: x <x@example.test>\\nDescription: x\\n" > p/DEBIAN/control; printf "#!/bin/sh\\necho packed\\n" > p/usr/bin/packed; chmod 755 p/usr/bin/packed; dpkg-deb -b p packed.deb >/dev/null && apt-get install -y ./packed.deb >/dev/null; packed'`
+    );
+    assert.equal(done.stdout, 'packed\n', done.stderr);
+  });
+
   test('many new files in a row keep their modes in seven', async (t) => {
     if (skipWithout(ENGINE, ALPINE)) return t.skip(skipWithout(ENGINE, ALPINE));
     const { sh } = await boot(t, [ENGINE, ALPINE]);
