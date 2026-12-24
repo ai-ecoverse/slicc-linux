@@ -24,7 +24,8 @@ export const PAYLOAD = {
 };
 
 const PINNED = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')).dependencies[ENGINE];
-const VERSIONS = { [ENGINE]: PINNED, [ALPINE]: PINNED, [DEBIAN]: PINNED };
+const VERSIONS = { [ENGINE]: PINNED };
+const IMAGES = [ALPINE, DEBIAN];
 
 const packed = (stdout) => {
   const out = JSON.parse(stdout);
@@ -64,6 +65,18 @@ async function pack() {
   return join(dir, packed(stdout));
 }
 
+export const releaseOf = (version) => version.replace(/-\d+$/, '');
+
+async function newestOf(name, version) {
+  const { stdout } = await run('npm', ['view', name, 'versions', '--json']);
+  const revision = (one) => Number(one.slice(one.lastIndexOf('-') + 1));
+  return [JSON.parse(stdout)]
+    .flat()
+    .filter((one) => /-\d+$/.test(one) && releaseOf(one) === releaseOf(version))
+    .sort((a, b) => revision(a) - revision(b))
+    .at(-1);
+}
+
 async function fromRegistry(name, wanted = VERSIONS[name]) {
   const dir = join(cache, 'registry');
   await mkdir(dir, { recursive: true });
@@ -85,10 +98,20 @@ async function fromRegistry(name, wanted = VERSIONS[name]) {
   }
 }
 
+async function latest(name) {
+  if (!IMAGES.includes(name)) return fromRegistry(name);
+  return fromRegistry(name, await newestOf(name, PINNED).catch(() => PINNED));
+}
+
+export async function advised(name, version) {
+  const tarball = await fromRegistry(name, version);
+  return tarball ? unpack(tarball, `advised/${name}`) : null;
+}
+
 export async function packages({ from = process.env.SLICC_LINUX_PACKAGES } = {}) {
   const dirs = { [SELF]: await unpack(await pack(), SELF) };
   for (const name of PACKAGES) {
-    const tarball = tarballOf(name, from) ?? (await fromRegistry(name));
+    const tarball = tarballOf(name, from) ?? (await latest(name));
     if (!tarball) continue;
     const dir = await unpack(tarball, name);
     if (existsSync(join(dir, PAYLOAD[name]))) dirs[name] = dir;
