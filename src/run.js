@@ -65,6 +65,7 @@ export async function runChild(request, child, info = {}) {
 
 export function runner(linux, { now = () => performance.now() } = {}) {
   return async function run(request) {
+    guestUser(request.stamp, request.argv0);
     const asked = now();
     const picked = await linux.pick(request);
     if (picked.refused) throw refuse(picked.refused);
@@ -112,7 +113,7 @@ export function guestApi(linux, box, target, distro) {
     },
     exec: (file, args = [], options = {}) => held(() => target.vm.exec(file, args, options)),
     path: map,
-    user: guestUser,
+    user: (stamp) => guestUser(stamp),
     env: (env = {}) => ({ ...linuxEnv(env, map), ...target.env }),
     restart: () => box.stop(),
   };

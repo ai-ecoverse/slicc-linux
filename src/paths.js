@@ -1,3 +1,4 @@
+import { refuse } from '@ai-ecoverse/slicc-runtime/page';
 import { guestEnv, guestPath, MOUNT } from '@ai-ecoverse/slicc-runtime/paths';
 
 export const SHELLS = ['/bin/sh', '/bin/bash'];
@@ -56,8 +57,12 @@ export function linuxEnv(env, map) {
   return guestEnv(kept, map, { drop: DROPPED, add: { SLICC_LINUX: '1' } });
 }
 
-export function guestUser(stamp) {
-  return stamp?.uid === 0 ? 'root' : 'user';
+export const GUEST_UID = 1000;
+
+export function guestUser(stamp, argv0 = 'linux') {
+  if (stamp?.uid === 0) return 'root';
+  if (stamp?.uid === GUEST_UID && stamp.user === 'cone') return 'user';
+  throw refuse(`${argv0}: this user can't start Linux programs\n`);
 }
 
 export function bindScript(dirs, mount = MOUNT) {
