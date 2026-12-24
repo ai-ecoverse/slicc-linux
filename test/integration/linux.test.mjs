@@ -489,6 +489,45 @@ describe('users', () => {
     assert.deepEqual((await helpers(page)).map((row) => row.slice(0, 4)).sort(), ['1001', '1002']);
   });
 
+  const PACKAGE = {
+    Alpine:
+      'apk mkpkg --info name:packed --info version:1-r0 --files p --output packed.apk && sudo apk add -q --no-network --allow-untrusted ./packed.apk',
+    Debian:
+      'mkdir p/DEBIAN; printf "Package: packed\\nVersion: 1\\nArchitecture: all\\nMaintainer: x <x@example.test>\\nDescription: x\\n" > p/DEBIAN/control; dpkg-deb -b p packed.deb >/dev/null && sudo apt-get install -y ./packed.deb >/dev/null',
+  };
+  for (const [name, image] of [
+    ['Alpine', ALPINE],
+    ['Debian', DEBIAN],
+  ])
+    test(`a user adds packages to a box of their own, in ${name}`, async (t) => {
+      if (skipWithout(ENGINE, image)) return t.skip(skipWithout(ENGINE, image));
+      const { sh, page } = await boot(t, [ENGINE, image]);
+      const one = { user: 'scoop-one', cwd: '/home/scoop-one' };
+      const added = await sh(
+        `linux sh -c 'sudo -n id -u; mkdir -p p/usr/bin; printf "#!/bin/sh\\necho packed\\n" > p/usr/bin/packed; chmod 755 p/usr/bin/packed; ${PACKAGE[name]}; packed; sudo sh -c "echo x > /mnt/slicc/etc/x"'; ls /etc/x`,
+        one
+      );
+      assert.equal(added.stdout, '0\npacked\n', added.stderr);
+      assert.match(added.stderr, /ermission denied/);
+      const gone = await sh(
+        `linux sh -c 'cd /tmp; exec 3>f 4<f; rm f; echo still here >&3; cat <&4'`,
+        one
+      );
+      assert.equal(gone.stdout, 'still here\n', gone.stderr);
+      await page.evaluate(() => globalThis.sliccRestart());
+      assert.equal((await sh('linux packed', one)).stdout, 'packed\n');
+      const two = await sh('linux packed; linux sudo -n id -u', { ...one, user: 'scoop-two' });
+      assert.equal(two.stdout, '0\n');
+      const disks = () => page.evaluate(() => globalThis.sliccDisks());
+      const own = `kwdisk:slicc-linux-${name.toLowerCase()}-1001-scoop-one-v1`;
+      assert.ok((await disks()).includes(own), (await disks()).join());
+      await page.evaluate(() => globalThis.sliccLeave('scoop-one'));
+      const after = await sh('linux packed; linux id -u', { user: 'scoop-one', cwd: '/tmp' });
+      assert.equal(after.stdout, '1000\n');
+      assert.ok(!(await disks()).includes(own), (await disks()).join());
+      assert.ok((await disks()).some((disk) => disk.includes('-1002-scoop-two-')));
+    });
+
   test('a program whose box stops says so, and nothing of the box stays', async (t) => {
     if (skipWithout(ENGINE, ALPINE)) return t.skip(skipWithout(ENGINE, ALPINE));
     const { sh, page } = await boot(t, [ENGINE, ALPINE]);

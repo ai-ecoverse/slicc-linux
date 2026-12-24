@@ -44,7 +44,12 @@ const PLAIN = [
   "! grep '^kw9p:' /proc/mounts | grep -v nosuid,nodev",
 ].join(' && ');
 
-export function lockScript(image) {
+const OWN_ROOT = [
+  "if [ -d /etc/sudoers.d ]; then echo 'user ALL=(ALL:ALL) NOPASSWD: ALL' > /etc/sudoers.d/slicc-user; chmod 0440 /etc/sudoers.d/slicc-user; fi",
+  "if [ -d /etc/doas.d ]; then echo 'permit nopass keepenv user' > /etc/doas.d/slicc-user.conf; chmod 0400 /etc/doas.d/slicc-user.conf; fi",
+];
+
+export function lockScript(image, own = false) {
   if (!image)
     return [
       ...LOCKED,
@@ -59,7 +64,7 @@ export function lockScript(image) {
     ].join('\n');
   return [
     ...LOCKED,
-    `rm -f ${GRANTS.join(' ')}`,
+    ...(own ? OWN_ROOT : [`rm -f ${GRANTS.join(' ')}`]),
     "if [ -d /etc/doas.d ]; then printf 'permit nopass keepenv root\\n' > /etc/doas.d/slicc-root.conf; chmod 0400 /etc/doas.d/slicc-root.conf; fi",
     '',
   ].join('\n');
@@ -146,6 +151,7 @@ export function linuxBox({
   worker = true,
   cpus = 1,
   root,
+  own = false,
   groups = [],
   fs,
   dial,
@@ -198,11 +204,12 @@ export function linuxBox({
   }
 
   async function prepare(vm, lock, files) {
-    if (!(await runRoot(vm, lockScript(Boolean(distro)), 'first setup', log)))
+    if (!(await runRoot(vm, lockScript(Boolean(distro), own), 'first setup', log)))
       throw new Error("it couldn't set up its users and mounts");
     await runRoot(vm, groupScript(groups), 'groups', log, groups);
+    const reserved = own ? new Set([...LINUX_RESERVED, 'root']) : LINUX_RESERVED;
     const shared = new Set(
-      distro ? sharedDirs(await (files.top?.() ?? topNames(root)), LINUX_RESERVED) : []
+      distro ? sharedDirs(await (files.top?.() ?? topNames(root)), reserved) : []
     );
     if (shared.size && !(await runRoot(vm, bindScript([...shared]), 'bind mounts', log)))
       shared.clear();

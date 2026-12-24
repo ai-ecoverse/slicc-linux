@@ -55,6 +55,7 @@ export async function activate(host, { load = importer, scope = globalThis } = {
     }
   );
   state.linux = linux;
+  void linux.sweep();
   for (const wake of state.waiters.splice(0)) wake(linux);
   return page;
 }
@@ -88,7 +89,7 @@ export async function guest({
       layers: absent,
     });
   const box = await linux.boxFor(distro, installed, owner);
-  const target = await startBox(box, 'linux');
+  const target = await linux.hold(distro, owner, () => startBox(box, 'linux'));
   return guestApi(linux, box, target, distro, owner);
 }
 

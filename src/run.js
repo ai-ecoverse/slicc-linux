@@ -140,13 +140,15 @@ export function guestApi(linux, box, target, distro, owner) {
     layers: { ...target.layers },
     data: target.data,
     vm: target.vm,
-    async spawn(file, args = [], options = {}) {
+    async spawn(file, args = [], { background = false, ...options } = {}) {
       const release = linux.retain(distro, owner);
       try {
         const child = await target.vm.spawn(file, args, options);
-        void Promise.resolve(child.ended)
-          .finally(release)
-          .catch(() => {});
+        if (background) release();
+        else
+          void Promise.resolve(child.ended)
+            .finally(release)
+            .catch(() => {});
         return child;
       } catch (error) {
         release();

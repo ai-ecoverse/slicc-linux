@@ -73,6 +73,15 @@ globalThis.sliccUpdate = async (config) => {
 globalThis.sliccPs = async () =>
   (await (await client()).ps()).map(({ uid, argv }) => `${uid} ${argv.join(' ')}`);
 
+globalThis.sliccLeave = async (name) => {
+  await state.kernel.users.remove(name);
+  await globalThis.sliccRestart();
+  await state.kernel.users.add({ name });
+};
+
+globalThis.sliccDisks = async () =>
+  (await indexedDB.databases()).map(({ name }) => name).filter((name) => /^kwdisk:/.test(name));
+
 globalThis.sliccRestart = () => globalThis.sliccUpdate(state.config);
 
 globalThis.sliccBoot = async (config) => {
