@@ -343,6 +343,21 @@ describe('sudo approvals', () => {
   });
 });
 
+describe('files', () => {
+  test('a file renamed in the guest keeps its mode in seven', async (t) => {
+    if (skipWithout(ENGINE, ALPINE)) return t.skip(skipWithout(ENGINE, ALPINE));
+    const { sh } = await boot(t, [ENGINE, ALPINE]);
+    const done = await sh(
+      "linux sh -c 'umask 077; echo a > n; mv n note; echo b > r; chmod 755 r; mv r run; echo c > p; chmod 644 p; mv p plain; mkdir d; mv d dir; ls -ld note run plain dir | cut -c1-10'; stat -c %a note run plain dir; touch n; stat -c %a n"
+    );
+    assert.equal(
+      done.stdout,
+      'drwx------\n-rw-------\n-rw-r--r--\n-rwxr-xr-x\n600\n755\n644\n700\n644\n',
+      done.stderr
+    );
+  });
+});
+
 describe('users', () => {
   test("a non-root seven user is the guest's user, and gets no sudo from the image", async (t) => {
     const why = skipWithout(ENGINE, ALPINE, DEBIAN);

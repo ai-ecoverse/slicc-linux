@@ -126,7 +126,7 @@ function linkOps({ meta, hidden, key, uid, gid, entry, attrOf }) {
   };
 }
 
-function mutations({ dir, entry, setMode, told, modes, key, helpers }) {
+function mutations({ dir, entry, setMode, told, modes, carry, key, helpers }) {
   return {
     create: (path, mode) =>
       guarded(path, async () => {
@@ -189,11 +189,10 @@ function mutations({ dir, entry, setMode, told, modes, key, helpers }) {
         const existing = await entry(to).catch(() => null);
         if (existing?.kind === 'file' && found.kind === 'file')
           await parent.removeEntry(names.at(-1));
+        const carried = await carry(from, to, found.kind);
         await found.handle.move(parent, names.at(-1));
         told(from, to);
-        const mode = modes.get(key(from));
-        modes.delete(key(from));
-        if (mode !== undefined) modes.set(key(to), mode);
+        await carried();
       }),
   };
 }
@@ -281,6 +280,22 @@ export function opfsFs(
 
   const synced = (path) => (unsynced.has(key(path)) ? sync(path) : undefined);
 
+  async function carry(from, to, kind) {
+    const [was, now] = [key(from), key(to)];
+    const bits = kind === 'directory' ? 0o7777 : 0o1777;
+    const mode = (await owned(from, kind)).mode & bits;
+    return async () => {
+      const known = modes.has(was);
+      modes.delete(was);
+      modes.delete(now);
+      if (known) modes.set(now, mode);
+      for (const path of [was, now]) meta?.forget?.(path);
+      if ((await meta?.(now))?.mode === mode) return;
+      await chmod?.(now, mode).catch(() => {});
+      meta?.forget?.(now);
+    };
+  }
+
   const helpers = { setMode, attrOf, synced, told };
 
   return {
@@ -310,7 +325,7 @@ export function opfsFs(
         return file;
       }),
 
-    ...mutations({ dir, entry, setMode, told, modes, key, helpers }),
+    ...mutations({ dir, entry, setMode, told, modes, carry, key, helpers }),
 
     setattr: (path, attr) =>
       guarded(path, async () => {
