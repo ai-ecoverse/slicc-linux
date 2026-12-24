@@ -41,7 +41,7 @@ The page keeps one unkernel VM per root image, booted on first use and kept warm
 | dynamic, `PT_INTERP` `/lib/ld-musl-aarch64.so.1` | Alpine |
 | dynamic, `PT_INTERP` `/lib/ld-linux-aarch64.so.1` | Debian |
 | x86-64 | Debian with the box64 layer, run as `box64 <file>` with `BOX64_ARG0` set to `argv[0]` |
-| a guest program by name, or a script | a running box, else the `distro` setting if installed, else any installed image, else `none` |
+| a guest program by name, or a script | a running Alpine or Debian box, else the `distro` setting if installed, else any installed image, else `none` |
 
 Before it boots an image, for a file or for a command by name, it checks that the image's `slicc.rootfs` `abi` and `base` equal `wasm-unkernel`'s `slicc.unkernel`.
 

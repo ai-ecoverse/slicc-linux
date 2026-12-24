@@ -215,6 +215,13 @@ describe('dynamic programs', () => {
     assert.match(os.stdout, /Alpine/);
   });
 
+  test('a program by name runs in an image, also after a static program', async (t) => {
+    if (skipWithout(ENGINE, ALPINE)) return t.skip(skipWithout(ENGINE, ALPINE));
+    const { sh } = await boot(t, [ENGINE, ALPINE]);
+    const done = await sh('linux ./elf-static hello; linux sed -n s/^ID=//p /etc/os-release');
+    assert.equal(done.stdout, 'hello from aarch64 linux, 1 args\nalpine\n', done.stderr);
+  });
+
   test('a glibc program runs in the Debian image', async (t) => {
     if (skipWithout(ENGINE, DEBIAN)) return t.skip(skipWithout(ENGINE, DEBIAN));
     const { sh } = await boot(t, [ENGINE, DEBIAN]);
