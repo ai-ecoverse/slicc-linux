@@ -1,7 +1,7 @@
 import { proxyEnv, readCa } from '@ai-ecoverse/slicc-runtime/network';
 import { HIDDEN, MOUNT, sharedDirs, topNames } from '@ai-ecoverse/slicc-runtime/paths';
 import { CA_ENV, guestScript, serveProxy, sevenBackend } from './net.js';
-import { argv0Shell, bindScript, LINUX_RESERVED } from './paths.js';
+import { argv0Shell, bindScript, LINUX_RESERVED, plainMount } from './paths.js';
 
 export const LAYERS = '/run/slicc/layers';
 export const DATA = '/data';
@@ -34,10 +34,18 @@ export function layerScript(layers, first = 1) {
 
 export const GRANTS = ['/etc/sudoers.d/kw-user', '/etc/doas.d/kw-user.conf'];
 
+const LOCKED = [
+  'set -e',
+  plainMount(MOUNT),
+  'for name in symlinks hardlinks; do echo 1 > /proc/sys/fs/protected_$name; done',
+];
+const PLAIN = `! grep '^kw9p:' /proc/mounts | grep -v nosuid,nodev`;
+
 export function lockScript(image) {
   if (!image)
     return [
-      'set -e',
+      ...LOCKED,
+      'chmod 755 /',
       'if ! grep -q "^user:" /etc/passwd; then',
       '  mkdir -p /run/home-user',
       '  addgroup -g 1000 user',
@@ -47,7 +55,7 @@ export function lockScript(image) {
       '',
     ].join('\n');
   return [
-    'set -e',
+    ...LOCKED,
     `rm -f ${GRANTS.join(' ')}`,
     "if [ -d /etc/doas.d ]; then printf 'permit nopass keepenv root\\n' > /etc/doas.d/slicc-root.conf; chmod 0400 /etc/doas.d/slicc-root.conf; fi",
     '',
@@ -99,7 +107,7 @@ function disksOf({ layers, data, lock }) {
 
 async function runRoot(vm, script, what, log) {
   if (!script) return true;
-  const done = await vm.exec('sh', ['-c', script], { user: 'root' });
+  const done = await vm.exec('sh', ['-c', script], { user: 'root', env: { TMPDIR: '/run' } });
   if (done.exitCode === 0) return true;
   log(`${what} failed: ${(done.stderr || done.stdout).trim()}`);
   return false;
@@ -163,11 +171,13 @@ export function linuxBox({
   }
 
   async function prepare(vm, lock) {
-    if (!(await runRoot(vm, lockScript(Boolean(distro)), 'locking sudo', log)))
-      throw new Error("the Linux box couldn't take away the image's passwordless sudo");
+    if (!(await runRoot(vm, lockScript(Boolean(distro)), 'first setup', log)))
+      throw new Error("the Linux box couldn't set up its users and mounts");
     const shared = new Set(distro ? sharedDirs(await topNames(root), LINUX_RESERVED) : []);
     if (shared.size && !(await runRoot(vm, bindScript([...shared]), 'bind mounts', log)))
       shared.clear();
+    if (!(await runRoot(vm, PLAIN, 'checking the mounts', log)))
+      throw new Error("the Linux box couldn't set up its users and mounts");
     const mounted = await runRoot(vm, layerScript(layers, distro ? 1 : 0), 'layers', log);
     const probe =
       data && lock.held ? await vm.exec('mountpoint', ['-q', DATA]).catch(() => ({})) : {};
