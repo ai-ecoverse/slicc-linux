@@ -4,11 +4,11 @@ import { after, before, describe, test } from 'node:test';
 import { launch } from '@ai-ecoverse/slicc-shared-web/harness';
 import {
   ALPINE,
+  advised,
   BOX64,
   cache,
   DEBIAN,
   ENGINE,
-  fromRegistry,
   lastRelease,
   listFiles,
   manifests,
@@ -464,13 +464,16 @@ describe('users', () => {
     );
   });
 
-  test("the images the advice names exist at the kernel's version, and every revision of it fits", async () => {
+  test("the images the advice names exist at the kernel's version, and they and the newest revision fit it", async () => {
     const { version, slicc } = packed[ENGINE];
     for (const name of [ALPINE, DEBIAN]) {
-      assert.ok(await fromRegistry(name, version), `${name}@${version}`);
+      const dir = await advised(name, version);
+      assert.ok(dir, `${name}@${version}`);
       assert.equal(releaseOf(packed[name].version), releaseOf(version), name);
-      const { abi, base } = packed[name].slicc.rootfs;
-      assert.deepEqual({ abi, base }, { abi: slicc.unkernel.abi, base: slicc.unkernel.base });
+      for (const manifest of [manifests({ [name]: dir })[name], packed[name]]) {
+        const { abi, base } = manifest.slicc.rootfs;
+        assert.deepEqual({ abi, base }, { abi: slicc.unkernel.abi, base: slicc.unkernel.base });
+      }
     }
   });
 });

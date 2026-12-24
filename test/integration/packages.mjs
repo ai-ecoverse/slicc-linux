@@ -77,7 +77,7 @@ async function newestOf(name, version) {
     .at(-1);
 }
 
-export async function fromRegistry(name, wanted = VERSIONS[name]) {
+async function fromRegistry(name, wanted = VERSIONS[name]) {
   const dir = join(cache, 'registry');
   await mkdir(dir, { recursive: true });
   try {
@@ -98,11 +98,20 @@ export async function fromRegistry(name, wanted = VERSIONS[name]) {
   }
 }
 
+async function latest(name) {
+  if (!IMAGES.includes(name)) return fromRegistry(name);
+  return fromRegistry(name, await newestOf(name, PINNED).catch(() => PINNED));
+}
+
+export async function advised(name, version) {
+  const tarball = await fromRegistry(name, version);
+  return tarball ? unpack(tarball, `advised/${name}`) : null;
+}
+
 export async function packages({ from = process.env.SLICC_LINUX_PACKAGES } = {}) {
   const dirs = { [SELF]: await unpack(await pack(), SELF) };
   for (const name of PACKAGES) {
-    const wanted = IMAGES.includes(name) ? await newestOf(name, PINNED) : undefined;
-    const tarball = tarballOf(name, from) ?? (await fromRegistry(name, wanted));
+    const tarball = tarballOf(name, from) ?? (await latest(name));
     if (!tarball) continue;
     const dir = await unpack(tarball, name);
     if (existsSync(join(dir, PAYLOAD[name]))) dirs[name] = dir;
