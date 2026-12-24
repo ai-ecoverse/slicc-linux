@@ -493,7 +493,7 @@ describe('users', () => {
     Alpine:
       'apk mkpkg --info name:packed --info version:1-r0 --files p --output packed.apk && sudo apk add -q --no-network --allow-untrusted ./packed.apk',
     Debian:
-      'mkdir p/DEBIAN; printf "Package: packed\\nVersion: 1\\nArchitecture: all\\nMaintainer: x <x@example.test>\\nDescription: x\\n" > p/DEBIAN/control; dpkg-deb -b p packed.deb >/dev/null && sudo apt-get install -y ./packed.deb >/dev/null',
+      'mkdir p/DEBIAN; printf "Package: packed\\nVersion: 1\\nArchitecture: all\\nMaintainer: x <x@example.test>\\nDescription: x\\n" > p/DEBIAN/control; dpkg-deb -b p packed.deb >/dev/null && sudo apt-get install -y ./packed.deb >/dev/null; sudo sh -c "f=\\$(mktemp); chown _apt \\$f; setpriv --reuid=_apt test -r \\$f || echo unreadable; rm \\$f"',
   };
   for (const [name, image] of [
     ['Alpine', ALPINE],

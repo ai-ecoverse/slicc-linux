@@ -46,7 +46,7 @@ const PLAIN = [
 ].join(' && ');
 
 const OWN_ROOT = [
-  "if [ -d /etc/sudoers.d ]; then echo 'user ALL=(ALL:ALL) NOPASSWD: ALL' > /etc/sudoers.d/slicc-user; chmod 0440 /etc/sudoers.d/slicc-user; fi",
+  "if [ -d /etc/sudoers.d ]; then echo TMPDIR=/var/tmp > /etc/slicc-root-env; printf 'Defaults env_file=/etc/slicc-root-env\\nuser ALL=(ALL:ALL) NOPASSWD: ALL\\n' > /etc/sudoers.d/slicc-user; chmod 0440 /etc/sudoers.d/slicc-user; fi",
   "if [ -d /etc/doas.d ]; then echo 'permit nopass keepenv user' > /etc/doas.d/slicc-user.conf; chmod 0400 /etc/doas.d/slicc-user.conf; fi",
 ];
 
