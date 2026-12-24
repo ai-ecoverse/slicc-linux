@@ -1,26 +1,59 @@
-function inMemory(bytes, attr) {
-  let data = bytes;
-  const resize = (size) => {
-    const next = new Uint8Array(size);
-    next.set(data.subarray(0, size));
-    data = next;
-  };
+export const LEFT_MAX = 512 * 1024 * 1024;
+
+function budget(most) {
+  let used = 0;
   return {
-    read: (offset, length) => data.slice(offset, offset + length),
-    write(offset, more) {
-      if (offset + more.length > data.length) resize(offset + more.length);
-      data.set(more, offset);
-      return more.length;
+    take(size) {
+      if (used + size > most) return false;
+      used += size;
+      return true;
     },
-    getattr: () => ({ ...attr, nlink: 0, size: data.length }),
-    setattr({ mode, size }) {
-      if (mode !== undefined) attr.mode = mode & 0o777;
-      if (size !== undefined) resize(size);
+    give(size) {
+      used -= size;
     },
   };
 }
 
-export function openFiles({ guarded, setMode, setOwner, attrOf, synced, saved, key }) {
+function inMemory(bytes, attr, room, users) {
+  let data = bytes;
+  let length = bytes.length;
+  let open = users;
+  const grow = (size) => {
+    if (size <= data.length) return;
+    const sizes = [Math.max(size, data.length * 2), size];
+    const next = sizes.find((most) => room.take(most - data.length));
+    if (next === undefined)
+      throw Object.assign(new Error('deleted files'), { name: 'QuotaExceededError' });
+    const larger = new Uint8Array(next);
+    larger.set(data.subarray(0, length));
+    data = larger;
+  };
+  return {
+    read: (offset, count) => data.slice(offset, Math.min(offset + count, length)),
+    write(offset, more) {
+      grow(offset + more.length);
+      data.set(more, offset);
+      length = Math.max(length, offset + more.length);
+      return more.length;
+    },
+    getattr: () => ({ ...attr, nlink: 0, size: length }),
+    setattr({ mode, size }) {
+      if (mode !== undefined) attr.mode = mode & 0o777;
+      if (size === undefined) return;
+      grow(size);
+      if (size < length) data.fill(0, size, length);
+      length = size;
+    },
+    close() {
+      open -= 1;
+      if (!open) room.give(data.length);
+    },
+  };
+}
+
+export function openFiles(guarded, helpers, most = LEFT_MAX) {
+  const { setMode, setOwner, attrOf, synced, saved, key } = helpers;
+  const room = budget(most);
   const all = new Set();
 
   function open(path, handle, flags) {
@@ -78,7 +111,8 @@ export function openFiles({ guarded, setMode, setOwner, attrOf, synced, saved, k
         guarded(one.path, async () => {
           await commit();
           all.delete(one);
-          if (!one.left) await synced?.(one.path);
+          if (one.left) one.left.close();
+          else await synced?.(one.path);
         }),
     };
     if (!flags.write) return file;
@@ -111,12 +145,16 @@ export function openFiles({ guarded, setMode, setOwner, attrOf, synced, saved, k
       held(path, async (files) => {
         if (!files.length) return remove();
         const file = await files[0].handle.getFile();
-        const left = inMemory(
-          new Uint8Array(await file.arrayBuffer()),
-          await attrOf(path, files[0])
-        );
-        await remove();
-        for (const one of files) one.left = left;
+        if (!room.take(file.size)) return remove();
+        try {
+          const bytes = new Uint8Array(await file.arrayBuffer());
+          const left = inMemory(bytes, await attrOf(path, files[0]), room, files.length);
+          await remove();
+          for (const one of files) one.left = left;
+        } catch (error) {
+          room.give(file.size);
+          throw error;
+        }
       }),
     moving: (from, to, move) =>
       held(from, async (files) => {

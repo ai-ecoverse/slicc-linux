@@ -170,7 +170,7 @@ async function statfs() {
 
 export function opfsFs(
   root,
-  { FsError, uid = 1000, gid = 1000, hide = [], meta, chmod, notice } = {}
+  { FsError, uid = 1000, gid = 1000, hide = [], meta, chmod, notice, leftMax } = {}
 ) {
   kind.FsError = FsError;
   const modes = new Map();
@@ -303,7 +303,7 @@ export function opfsFs(
     };
   }
 
-  const files = openFiles({ guarded, setMode, setOwner, attrOf, synced, saved, key });
+  const files = openFiles(guarded, { setMode, setOwner, attrOf, synced, saved, key }, leftMax);
 
   return {
     ...linkOps({ meta, hidden, key, owned, entry, attrOf }),
