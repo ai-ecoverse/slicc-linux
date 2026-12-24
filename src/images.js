@@ -121,7 +121,7 @@ function staticDistro(running, settings, installed) {
 }
 
 export function bareDistro(running, settings, installed) {
-  const live = ['alpine', 'debian', 'none'].find((name) => running.has(name));
+  const live = ['alpine', 'debian'].find((name) => running.has(name));
   if (live) return live;
   const wanted = settings.distro ?? 'alpine';
   if (installed.rootfs[wanted]) return wanted;
