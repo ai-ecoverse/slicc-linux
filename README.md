@@ -168,7 +168,7 @@ cd "$SLICC_BIOS_DIR" && SLICC_BIOS_DIR=$PWD SLICC_KERNEL_TARBALL=… SLICC_LINUX
   node --test --test-global-setup=test/integration/global.mjs <slicc-linux>/test/integration/bios.test.mjs
 ```
 
-It installs the tarballs into `/opt/slicc/runtimes/node_modules` through bios's installer client, refreshes `sliccRuntimes`, and checks that the runtime's binfmt rules win over bios's stubs, that `./elf-static` runs from bash and pipes, that `./elf-glibc` names `slicc-debian` when it is missing, and that glibc and x86-64 programs run once Debian and box64 are installed.
+It installs the tarballs into `/opt/slicc/runtimes/node_modules` through bios's installer client, refreshes `sliccRuntimes`, and checks that the runtime's binfmt rules win over bios's stubs, that `./elf-static` runs from bash and pipes, that `./elf-glibc` names `slicc-debian` when it is missing, that glibc and x86-64 programs run once Debian and box64 are installed, and that a scoop has a box of its own that keeps an added package over a reload.
 
 The fixtures in `test/integration/fixtures/elf/` are built from `elf-tool.c` with zig 0.16: `zig cc -target aarch64-linux-musl -static -Os -s` (`elf-static`), `-target aarch64-linux-musl -dynamic` (`elf-musl`), `-target aarch64-linux-gnu.2.17` (`elf-glibc`) and `-target x86_64-linux-gnu.2.17` (`elf-x86-64`).
 
