@@ -16,7 +16,7 @@ Static aarch64 programs need nothing more. The root images, box64 and the PAM mo
 
 ## What's in the package
 
-- `slicc.commands`: `linux` and `linux-binfmt`, one JS command (`dist/linux.mjs`).
+- `slicc.commands`: `linux` and `linux-binfmt`, one JS command (`dist/linux.mjs`), and `linux-files` (`dist/files.mjs`), which only the page starts.
 - `slicc.binfmt`: the rules `elf-aarch64` and `elf-x86-64` (ELF64, little-endian, `e_type` `EXEC` or `DYN`, `e_machine` 183 or 62), both naming `linux-binfmt` with `preserveArgv0`. slicc-kernel scans command roots in order and the first that names an id wins, so these rules beat seven's `/os/runtimes` stubs once the package is installed.
 - `slicc.runtime`: id `linux`, label `Linux`, page module `dist/page.js`, facade `linux` on port 7401.
 
@@ -79,11 +79,21 @@ What's installed comes from `host.runtimes()` (`rootfs`, `layer` and `unkernel` 
 - **Files:** seven's OPFS root is mounted at `/mnt/slicc` over 9p (`src/fs.js`). Modes, owners and symlinks come from seven's kernel (`lstat`, `readlink` through a kernel client, cached for a second); a file it says nothing about is root's alone, and a file or folder that the guest makes where its `user` may write is `user`'s. A guest `chmod` goes to seven's kernel. Files have plain permissions (`rwx`) on both sides, and seven's tree and its bind mounts are mounted `nosuid,nodev`; every guest write posts `postFsNotice`. `/os`, `/.slicc` and `/.slicc-unlinked` are hidden.
 - **Paths:** with an image, every top-level directory of the root that the image doesn't own (`/home`, `/tmp`, `/opt`, `/workspace`, …) is bind-mounted at the same path, so the program, its cwd and paths in its arguments are the same in both worlds. Other paths are at `/mnt/slicc/<path>`. `HOME`, `PWD` and `TMPDIR` are mapped the same way.
 - **Environment:** the caller's, without `PATH`, `SHELL`, `PNPM_HOME`, `LD_*`, `OLDPWD`, seven's proxy and CA variables and the `SLICC_*_URL` facades, plus `SLICC_LINUX=1` and the guest's own network variables.
-- **Users:** seven's root is the guest's root; everyone else is the guest's `user` (uid 1000). The box without an image gets that account at boot. unkernel's images give `user` sudo without a password, so every image box takes that away at boot (`/etc/sudoers.d/kw-user`, `/etc/doas.d/kw-user.conf`), as root and before any program runs, and refuses to boot if it can't. Only seven's root then gets guest root without asking, through Debian's sudo or a doas rule for root on Alpine; anyone else needs the sudo approvals below.
+- **Users:** seven's root and the user `cone` (uid 1000) share one box per image: root is the guest's root, `cone` is the guest's `user` (uid 1000 too). Every other user of seven's has boxes of their own, as the guest's `user`; see [A box per user](#a-box-per-user). The user is the one seven's kernel names for the connection, never what the program says. The box without an image gets that account at boot. unkernel's images give `user` sudo without a password, so every image box takes that away at boot (`/etc/sudoers.d/kw-user`, `/etc/doas.d/kw-user.conf`), as root and before any program runs, and refuses to boot if it can't. Only seven's root then gets guest root without asking, through Debian's sudo or a doas rule for root on Alpine; anyone else needs the sudo approvals below.
 - **argv[0]:** kept with `exec -a` through the first of `/bin/sh` and `/bin/bash` that has it.
 - **Terminal:** when stdin and stdout are both terminals, the program runs on a guest pty sized from the terminal; seven's terminal goes raw, so Ctrl-C reaches the guest's line discipline and `SIGWINCH` resizes. Otherwise it runs on pipes, and `SIGINT`, `SIGTERM`, `SIGHUP`, `SIGQUIT`, `SIGUSR1` and `SIGUSR2` are forwarded. A guest program killed by signal *n* makes the launcher die of the same signal.
 - **Layers:** every installed package with a `slicc.layer` for the box's image (and whose `requires` are installed) is attached as a read-only disk, mounted at `/run/slicc/layers/<id>`, and its `binds` are bind-mounted into place. A box that booted before a layer was installed is restarted when it's idle. With box64, an x86-64 binfmt rule is registered in the guest too, so x86-64 children of guest programs run.
 - **Persistence:** with the `data` setting (on by default) an image box attaches unkernel's persistent data disk (IndexedDB `kwdata`, one store per image, `slicc-linux-<distro>`), so root changes such as `apk add` survive a reload. The tab that holds the Web Lock `slicc-linux:<store>` gets it; another tab gets a snapshot that isn't kept.
+
+## A box per user
+
+A user other than root and `cone` gets a box of their own for each image, with its own kernel, processes, network ports and `/`. Boxes share only the read-only images and layers.
+
+- **Files:** every file call of the box goes to `linux-files`, a small program that seven's kernel runs as that user, one per box. So seven decides each access as it does for the user's other programs, for the guest's root too. The guest shows the user's files as `user`'s (uid 1000). `/proc`, `/sys` and `/dev` of seven's aren't shown.
+- **Groups:** the guest's `user` gets the groups that the user has in seven. After a change the box starts anew once no program runs in it.
+- **Start and end:** the box starts with the user's first program and stops ten minutes after the last one. What a program left running in the background ends then too. A program whose box is stopped, by an update for example, ends with `./tool: the Linux box was stopped, and the program with it` and 137.
+- **When it can't start,** the program exits 126 and says why. It never runs in another user's box.
+- **Packages:** the box starts from the plain image. What was added with `apk` or `apt` in the shared box isn't in it, and its `/` is kept only where root changes are possible or needed: with sudo approvals (`pam`), or for 64-bit Windows programs, on the data disk `slicc-linux-<distro>-<uid>-<name>`.
 
 ## Network
 
@@ -118,17 +128,19 @@ With `"pam": true`, `@ai-ecoverse/unkernel-pam-slicc` installed and a host that 
 `dist/page.js` also exports `guest(options)`. Imported from `host.files('@ai-ecoverse/slicc-linux', 'dist/page.js')`, with or without bios's `?v=` query, it shares the boxes of the instance seven activated: the activation is kept on `globalThis` under `Symbol.for('@ai-ecoverse/slicc-linux/page')`. It waits for `activate()` up to `waitMs` (30 s), then rejects with `code` 126.
 
 ```js
-const linux = await guest({ distro: 'debian', box64: true, layers: ['wine64'] });
+const linux = await guest({ distro: 'debian', box64: true, layers: ['wine64'], stamp });
 linux.spawn(file, args, { user, cwd, env, pty: false }); // an unkernel child
 linux.exec(file, args, { user, cwd, env });              // { exitCode, stdout, stderr }
 linux.path(sevenPath);                                    // the guest path
-linux.user(stamp);                                        // 'root' or 'user'
+linux.user(stamp);                                        // 'root' or 'user', else throws with code 126
 linux.env(env);                                           // the caller's environment, mapped
 linux.layers;                                             // { box64: '/run/slicc/layers/box64', … }
 linux.data;                                               // '/data', or null when not persistent
 linux.info;                                               // { state, distro, net, bootMs, … }
 linux.restart();                                          // stop the box; the next call boots it again
 ```
+
+`stamp` is the kernel's stamp of the program that asks (`request.stamp`) and picks that user's box. Without it, `guest()` gives the box that root and `cone` share, and `linux.user()` refuses anyone else.
 
 It rejects with `code` 126 and the `explain()` text when the image, box64 or the kernel is missing, and with `layers` naming a layer that isn't installed.
 
@@ -142,7 +154,7 @@ It rejects with `code` 126 and the `explain()` text when the image, box64 or the
 - binfmt: `./tool` straight from bash, through a symlink, in a pipe, the missing-image message, x86-64;
 - the network: curl over http and https in a worker box with seven's CA as the issuer, a refused ssh port, the transparent inline box;
 - `guest()`: the Debian box with box64, a missing layer;
-- users: a non-root seven user runs as the guest's `user` in all three boxes and gets no sudo from the images, while seven's root does; an image older or newer than the kernel is refused with the exact image that fits, and both images exist at the kernel's version (this one fails instead of skipping when they aren't on npm yet, so a kernel update can't be merged before its images);
+- users: `cone` runs as the guest's `user` in all three boxes and gets no sudo from the images, while seven's root does; each other user has a box of their own, with their own files; a program whose box stops, and a box that can't start; an image older or newer than the kernel is refused with the exact image that fits, and both images exist at the kernel's version (this one fails instead of skipping when they aren't on npm yet, so a kernel update can't be merged before its images);
 - devices: a guest sees no serial port, USB, camera, Bluetooth, sound card or display;
 - files: a renamed file keeps its mode in seven; the guest shows a file's owner in seven; a program from seven's tree runs with its caller's ids in all three boxes, also after a restart;
 - updates: a page left open while `wasm-unkernel` changes loads every module of the new SDK, and one left open since the last release on npm changes to this one with the guest's files kept;

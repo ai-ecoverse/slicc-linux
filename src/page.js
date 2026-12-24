@@ -1,6 +1,7 @@
 import { activateRuntime } from '@ai-ecoverse/slicc-runtime/page';
+import { ownerOf } from './helpers.js';
 import { createLinux } from './linux.js';
-import { guestApi, runner } from './run.js';
+import { guestApi, runner, startBox } from './run.js';
 
 export const FACADE = 'linux';
 
@@ -37,14 +38,22 @@ export const importer = (url) => import(/* @vite-ignore */ String(url));
 export async function activate(host, { load = importer, scope = globalThis } = {}) {
   const state = shared();
   const linux = createLinux(host, { load, scope });
-  const page = await activateRuntime(host, {
-    facade: FACADE,
-    run: runner(linux),
-    stop: async () => {
-      if (state.linux === linux) state.linux = null;
-      await linux.stop();
-    },
-  });
+  const serveFacade = (name, hook) =>
+    host.serveFacade(
+      name,
+      async (stamp, about) => (await linux.helpers.take(stamp)) ?? hook(stamp, about)
+    );
+  const page = await activateRuntime(
+    { serveFacade },
+    {
+      facade: FACADE,
+      run: runner(linux),
+      stop: async () => {
+        if (state.linux === linux) state.linux = null;
+        await linux.stop();
+      },
+    }
+  );
   state.linux = linux;
   for (const wake of state.waiters.splice(0)) wake(linux);
   return page;
@@ -54,9 +63,11 @@ export async function guest({
   distro = 'debian',
   box64 = false,
   layers = [],
+  stamp,
   waitMs = WAIT_MS,
 } = {}) {
   const linux = await activated(waitMs);
+  const owner = stamp === undefined ? null : ownerOf(stamp);
   const wanted = [...new Set([...(box64 ? ['box64'] : []), ...layers])];
   const info = {
     format: 'elf',
@@ -67,7 +78,7 @@ export async function guest({
     argv0: 'linux',
     info: { ...info, linking: 'dynamic', libc: libcOf(distro) },
   };
-  const picked = await linux.pick(request);
+  const picked = await linux.pick(request, owner);
   if (picked.refused) throw Object.assign(new Error(picked.refused), { code: 126 });
   const { installed } = picked;
   const absent = wanted.filter((id) => !installed.layers[id]);
@@ -76,9 +87,9 @@ export async function guest({
       code: 126,
       layers: absent,
     });
-  const box = await linux.boxFor(distro, installed);
-  const target = await box.start();
-  return guestApi(linux, box, target, distro);
+  const box = await linux.boxFor(distro, installed, owner);
+  const target = await startBox(box, 'linux');
+  return guestApi(linux, box, target, distro, owner);
 }
 
 function libcOf(distro) {

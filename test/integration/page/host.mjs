@@ -70,6 +70,9 @@ globalThis.sliccUpdate = async (config) => {
   await start(await navigator.storage.getDirectory(), config);
 };
 
+globalThis.sliccPs = async () =>
+  (await (await client()).ps()).map(({ uid, argv }) => `${uid} ${argv.join(' ')}`);
+
 globalThis.sliccRestart = () => globalThis.sliccUpdate(state.config);
 
 globalThis.sliccBoot = async (config) => {
@@ -83,7 +86,7 @@ globalThis.sliccBoot = async (config) => {
     facades: { linux: { port: 7401 } },
   });
   for (const [path, mode] of modes) await state.kernel.chmod(path, mode);
-  for (const name of ['cone', 'scoop-one']) await state.kernel.users.add({ name });
+  for (const name of ['cone', 'scoop-one', 'scoop-two']) await state.kernel.users.add({ name });
   await start(root, config);
   return true;
 };
@@ -99,12 +102,13 @@ globalThis.sliccSh = async (script, { cwd = '/home/t', stdin, user } = {}) => {
   return { ...result, ms: Math.round(performance.now() - began) };
 };
 
-globalThis.sliccTerminal = async (script, { cwd = '/home/t', cols = 90, rows = 30 } = {}) => {
+globalThis.sliccTerminal = async (script, { cwd = '/home/t', cols = 90, rows = 30, user } = {}) => {
   const out = { text: '', ended: null };
   const terminal = await state.kernel.openTerminal(['bash', '-c', script], {
     cwd,
     cols,
     rows,
+    ...(user === undefined ? {} : { user }),
     onData: (bytes) => {
       out.text += typeof bytes === 'string' ? bytes : new TextDecoder().decode(bytes);
     },

@@ -1,13 +1,17 @@
 import { CA_FILE, readCa } from '@ai-ecoverse/slicc-runtime/network';
+import { refuse } from '@ai-ecoverse/slicc-runtime/page';
 import { linuxBox } from './box.js';
 import { kernelChmod, kernelMeta, kernelNotice, opfsFs } from './fs.js';
+import { fileHelpers } from './helpers.js';
 import { choose, inventory, layersFor, merged, messageOf, probe, UNKERNEL } from './images.js';
 import { PAM_PACKAGE, pamPath, sudoApprovals } from './pam.js';
 import { loadSdk } from './sdk.js';
+import { GUEST_ID, swapped } from './userfs.js';
 
 export const OPTIONS_KEY = 'slicc-linux';
 export const DISTROS = ['none', 'alpine', 'debian'];
 export const LISTING_MS = 1000;
+export const IDLE_MS = 600000;
 
 export function defaults(scope = globalThis) {
   const isolated = scope.crossOriginIsolated === true;
@@ -65,7 +69,14 @@ function cached(open) {
   return get;
 }
 
-function pamSetup(host, settings, installed, distro, log) {
+function approver(host, owner) {
+  if (!owner) return host.approve.bind(host);
+  const { uid, user } = owner;
+  return (request, options) =>
+    host.approve(request.uid === GUEST_ID ? { ...request, uid, user } : request, options);
+}
+
+function pamSetup(host, settings, installed, distro, log, owner) {
   const path = pamPath(distro);
   if (!settings.pam || !path) return undefined;
   if (!installed.names.includes(PAM_PACKAGE) || typeof host.approve !== 'function') {
@@ -76,7 +87,7 @@ function pamSetup(host, settings, installed, distro, log) {
     target.pam = await sudoApprovals(vm, {
       distro,
       url: host.files(PAM_PACKAGE, path),
-      approve: host.approve.bind(host),
+      approve: approver(host, owner),
       online: target.net !== 'off',
       log,
     });
@@ -92,15 +103,35 @@ export async function caOf(client, root) {
   return readCa(root);
 }
 
-export function createLinux(host, { load, scope = globalThis, now = () => Date.now() } = {}) {
+function dataName(distro, options, installed, owner) {
+  if (!options.data || distro === 'none') return null;
+  if (!owner) return `slicc-linux-${distro}`;
+  const keeps = options.pam || (distro === 'debian' && installed.layers.wine64);
+  return keeps ? `slicc-linux-${distro}-${owner.uid}-${owner.user}` : null;
+}
+
+const keyOf = (distro, owner) => (owner ? `${distro} ${owner.uid}` : distro);
+
+function guestGroups(owner) {
+  if (!owner) return [];
+  const ids = owner.groups.map(swapped(owner.gid)).filter((id) => id !== GUEST_ID);
+  return [...new Set(ids)].sort((a, b) => a - b);
+}
+
+export function createLinux(
+  host,
+  { load, scope = globalThis, now = () => Date.now(), idleMs = IDLE_MS } = {}
+) {
   const log = (line) => host.log(line);
   const settings = () => linuxOptions(host.storage, { scope, warn: log });
   const client = cached(() => host.kernel());
   const meta = kernelMeta(client);
   const chmod = kernelChmod(client);
   const notice = kernelNotice(client);
+  const helpers = fileHelpers(client, { log });
   const boxes = new Map();
   const busy = new Map();
+  const idle = new Map();
   const sdks = new Map();
   const unkernel = (version) => {
     if (!sdks.has(version))
@@ -125,9 +156,10 @@ export function createLinux(host, { load, scope = globalThis, now = () => Date.n
     });
     return listing.value;
   };
-  const running = () => new Set([...boxes].filter(([, box]) => box.running).map(([name]) => name));
+  const running = (owner) =>
+    new Set(DISTROS.filter((distro) => boxes.get(keyOf(distro, owner))?.running));
 
-  function makeBox(distro, installed, options) {
+  function makeBox(distro, installed, options, owner) {
     const image = installed.rootfs[distro];
     const layers = distro === 'none' ? [] : layersFor(distro, installed.layers);
     return linuxBox({
@@ -137,39 +169,60 @@ export function createLinux(host, { load, scope = globalThis, now = () => Date.n
         ...layer,
         url: String(host.files(layer.pkg, layer.image)),
       })),
-      data: options.data && distro !== 'none' ? `slicc-linux-${distro}` : null,
+      data: dataName(distro, options, installed, owner),
       worker: options.worker,
       cpus: options.cpus,
-      root: host.root,
-      fs,
+      root: owner ? null : host.root,
+      groups: guestGroups(owner),
+      fs: owner ? (given) => helpers.start(owner, given) : fs,
       ca: () => caOf(client, host.root),
       ...(options.net ? { dial: host.network.dial.bind(host.network) } : {}),
-      setup: pamSetup(host, options, installed, distro, log),
+      setup: pamSetup(host, options, installed, distro, log, owner),
       log,
     });
   }
 
-  async function boxFor(distro, installed) {
+  let stopped = false;
+  async function boxFor(distro, installed, owner) {
+    if (stopped || owner === undefined)
+      throw refuse('linux: reload SLICC to finish the update of Linux\n');
     const wanted = distro === 'none' ? [] : layersFor(distro, installed.layers).map((l) => l.id);
-    const have = boxes.get(distro);
-    const stale = have && have.layers.join() !== wanted.join() && !(busy.get(distro) > 0);
+    const key = keyOf(distro, owner);
+    const have = boxes.get(key);
+    const changed =
+      have &&
+      (have.layers.join() !== wanted.join() || have.groups.join() !== guestGroups(owner).join());
+    const stale = changed && !(busy.get(key) > 0);
     if (stale) await have.stop();
-    if (!have || stale) boxes.set(distro, makeBox(distro, installed, settings()));
-    return boxes.get(distro);
+    if (!have || stale) boxes.set(key, makeBox(distro, installed, settings(), owner));
+    return boxes.get(key);
   }
 
-  function retain(distro) {
-    busy.set(distro, (busy.get(distro) ?? 0) + 1);
+  function rest(key) {
+    if (!key.includes(' ') || busy.get(key) > 0) return;
+    idle.set(
+      key,
+      setTimeout(() => {
+        void boxes.get(key)?.stop();
+      }, idleMs)
+    );
+  }
+
+  function retain(distro, owner) {
+    const key = keyOf(distro, owner);
+    clearTimeout(idle.get(key));
+    busy.set(key, (busy.get(key) ?? 0) + 1);
     let done = false;
     return () => {
       if (done) return;
       done = true;
-      busy.set(distro, busy.get(distro) - 1);
+      busy.set(key, busy.get(key) - 1);
+      rest(key);
     };
   }
 
-  async function hold(distro, work) {
-    const release = retain(distro);
+  async function hold(distro, owner, work) {
+    const release = retain(distro, owner);
     try {
       return await work();
     } finally {
@@ -177,10 +230,10 @@ export function createLinux(host, { load, scope = globalThis, now = () => Date.n
     }
   }
 
-  async function pick(request) {
+  async function pick(request, owner) {
     const installed = await installedNow();
     const choice = choose(request.info ?? null, installed, {
-      running: running(),
+      running: running(owner),
       settings: settings(),
     });
     if (choice.distro) return { choice, installed };
@@ -193,7 +246,9 @@ export function createLinux(host, { load, scope = globalThis, now = () => Date.n
   }
 
   async function stop() {
+    stopped = true;
     const all = [...boxes.values()];
+    for (const timer of idle.values()) clearTimeout(timer);
     boxes.clear();
     await Promise.allSettled(all.map((box) => box.stop()));
   }
@@ -203,6 +258,7 @@ export function createLinux(host, { load, scope = globalThis, now = () => Date.n
     busy,
     settings,
     client,
+    helpers,
     pick,
     boxFor,
     hold,
