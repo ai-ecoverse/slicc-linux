@@ -113,8 +113,7 @@ function mutations({ dir, entry, setMode, told, made, forget, carry, files }) {
         const found = await entry(path);
         if (isDir && found.kind !== 'directory') throw fail('ENOTDIR', path);
         if (!isDir && found.kind === 'directory') throw fail('EISDIR', path);
-        await files.leave(path);
-        await parent.removeEntry(names.at(-1));
+        await files.leaving(path, () => parent.removeEntry(names.at(-1)));
         told(path);
         forget(path);
       }),
@@ -126,14 +125,13 @@ function mutations({ dir, entry, setMode, told, made, forget, carry, files }) {
         const parent = await dir(names.slice(0, -1));
         if (typeof found.handle.move !== 'function') throw fail('EXDEV', from);
         const existing = await entry(to).catch(() => null);
-        if (existing?.kind === 'file' && found.kind === 'file') {
-          await files.leave(to);
-          await parent.removeEntry(names.at(-1));
-        }
+        if (existing?.kind === 'file' && found.kind === 'file')
+          await files.leaving(to, () => parent.removeEntry(names.at(-1)));
         const carried = await carry(from, to, found.kind);
-        const moved = await files.moving(from, to);
-        await found.handle.move(parent, names.at(-1));
-        moved(found.handle);
+        await files.moving(from, to, async () => {
+          await found.handle.move(parent, names.at(-1));
+          return found.handle;
+        });
         told(from, to);
         await carried();
       }),
@@ -158,6 +156,16 @@ async function landed(chmod, at, modes) {
       if (modes.get(at) !== mode) return true;
     }
   }
+}
+
+async function statfs() {
+  const { quota = 0, usage = 0 } = (await navigator.storage?.estimate?.()) ?? {};
+  const bsize = 4096;
+  return {
+    bsize,
+    blocks: Math.floor(quota / bsize),
+    bfree: Math.floor((quota - usage) / bsize),
+  };
 }
 
 export function opfsFs(
@@ -198,24 +206,37 @@ export function opfsFs(
   const above = (path) => key(parts(path).slice(0, -1).join('/'));
   const bitsOf = (kind) => (kind === 'directory' ? 0o7777 : 0o777);
 
-  async function owns(path, given, modified) {
+  async function claimed(path, given, modified) {
     const mine = own.get(key(path));
-    if (!mine) return false;
+    if (!mine) return null;
     const other = given && given.uid !== uid && given.uid !== (await meta(above(path)))?.uid;
-    if (!other && (mine.saving > 0 || !(modified > mine.at))) return true;
+    if (!other && (mine.saving > 0 || !(modified > mine.at))) return mine;
     own.delete(key(path));
-    return false;
+    return null;
   }
 
   async function owned(path, kind, modified) {
     const at = key(path);
     const given = await meta?.(at);
-    const ids = (await owns(path, given, modified)) ? { uid, gid } : (given ?? {});
+    const mine = await claimed(path, given, modified);
     const mode = modes.get(at) ?? given?.mode ?? (kind === 'directory' ? 0o700 : 0o600);
-    return { mode: mode & bitsOf(kind), uid: ids.uid ?? 0, gid: ids.gid ?? 0 };
+    return {
+      mode: mode & bitsOf(kind),
+      uid: mine?.uid ?? given?.uid ?? 0,
+      gid: mine?.uid === uid ? gid : (given?.gid ?? 0),
+    };
   }
 
-  const keep = (path) => own.set(key(path), { at: Date.now(), saving: 0 });
+  const keep = (path, mine = { uid, users: true }) =>
+    own.set(key(path), { ...mine, at: Date.now(), saving: 0 });
+
+  async function setOwner(path, id, found) {
+    await attrOf(path, found);
+    const users = own.get(key(path))?.users === true;
+    if (id !== uid) keep(path, { uid: id, users });
+    else if (users) keep(path);
+    else own.delete(key(path));
+  }
 
   async function made(path) {
     const parent = await owned(above(path), 'directory');
@@ -273,15 +294,16 @@ export function opfsFs(
 
   async function carry(from, to, kind) {
     const was = await owned(from, kind);
+    const mine = own.get(key(from));
     return async () => {
       forget(from);
       forget(to);
-      if (was.uid === uid) keep(to);
+      if (mine || was.uid === uid) keep(to, mine);
       if ((await meta?.(key(to)))?.mode !== was.mode) await setMode(to, was.mode, kind);
     };
   }
 
-  const files = openFiles({ guarded, setMode, attrOf, synced, saved, key });
+  const files = openFiles({ guarded, setMode, setOwner, attrOf, synced, saved, key });
 
   return {
     ...linkOps({ meta, hidden, key, owned, entry, attrOf }),
@@ -315,6 +337,7 @@ export function opfsFs(
     setattr: (path, attr) =>
       guarded(path, async () => {
         const found = await entry(path);
+        if (attr.uid !== undefined) await setOwner(path, attr.uid, found);
         if (attr.mode !== undefined) await setMode(path, attr.mode, found.kind);
         if (attr.size !== undefined && found.kind === 'file') {
           const stream = await found.handle.createWritable({
@@ -325,15 +348,7 @@ export function opfsFs(
         }
       }),
 
-    async statfs() {
-      const { quota = 0, usage = 0 } = (await navigator.storage?.estimate?.()) ?? {};
-      const bsize = 4096;
-      return {
-        bsize,
-        blocks: Math.floor(quota / bsize),
-        bfree: Math.floor((quota - usage) / bsize),
-      };
-    },
+    statfs,
   };
 }
 

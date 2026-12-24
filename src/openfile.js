@@ -20,90 +20,108 @@ function inMemory(bytes, attr) {
   };
 }
 
-export function openFiles({ guarded, setMode, attrOf, synced, saved, key }) {
+export function openFiles({ guarded, setMode, setOwner, attrOf, synced, saved, key }) {
   const all = new Set();
-  const at = (path) => [...all].filter((one) => key(one.path) === key(path));
 
   function open(path, handle, flags) {
     const one = { kind: 'file', path, handle, left: null };
     let writable = null;
     let writing = Promise.resolve();
-    const commit = async () => {
-      await writing;
+    const flush = async () => {
       if (!writable) return;
       const stream = writable;
       writable = null;
       await saved(one.path, () => stream.close());
     };
+    const commit = async () => {
+      await writing;
+      await flush();
+    };
+    const queued = (work) => {
+      const step = writing.then(work);
+      writing = step.catch(() => {});
+      return guarded(one.path, () => step);
+    };
     const writer = async () => {
       writable ??= await one.handle.createWritable({ keepExistingData: true });
       return writable;
     };
-    const attr = () => attrOf(one.path, one);
-    one.commit = commit;
+    one.hold = (until) => {
+      const before = writing;
+      writing = before.then(() => until);
+      return before.then(flush);
+    };
     all.add(one);
     const file = {
-      async read(offset, length) {
-        return guarded(one.path, async () => {
-          if (one.left) return one.left.read(offset, length);
+      read: (offset, length) =>
+        guarded(one.path, async () => {
           await commit();
+          if (one.left) return one.left.read(offset, length);
           const blob = await one.handle.getFile();
           return new Uint8Array(await blob.slice(offset, offset + length).arrayBuffer());
-        });
-      },
-      async getattr() {
-        await commit();
-        return guarded(one.path, () => (one.left ? one.left.getattr() : attr()));
-      },
+        }),
+      getattr: () =>
+        guarded(one.path, async () => {
+          await commit();
+          return one.left ? one.left.getattr() : attrOf(one.path, one);
+        }),
       async setattr(change) {
-        if (one.left) return one.left.setattr(change);
-        if (change.mode !== undefined) await setMode(one.path, change.mode, 'file');
-        if (change.size === undefined) return;
-        await guarded(one.path, async () => {
-          const stream = await writer();
-          await stream.truncate(change.size);
+        await queued(async () => {
+          if (one.left) return one.left.setattr(change);
+          if (change.uid !== undefined) await setOwner(one.path, change.uid, one);
+          if (change.mode !== undefined) await setMode(one.path, change.mode, 'file');
+          if (change.size !== undefined) await (await writer()).truncate(change.size);
         });
       },
       fsync: () => guarded(one.path, commit),
       close: () =>
         guarded(one.path, async () => {
-          all.delete(one);
           await commit();
+          all.delete(one);
           if (!one.left) await synced?.(one.path);
         }),
     };
     if (!flags.write) return file;
     return {
       ...file,
-      write(offset, data) {
-        const step = writing.then(async () => {
+      write: (offset, data) =>
+        queued(async () => {
           if (one.left) return one.left.write(offset, data);
           const stream = await writer();
           await stream.write({ type: 'write', position: offset, data: data.slice() });
           return data.byteLength;
-        });
-        writing = step.catch(() => {});
-        return guarded(one.path, () => step);
-      },
+        }),
     };
+  }
+
+  async function held(path, work) {
+    const files = [...all].filter((one) => key(one.path) === key(path));
+    const ready = Promise.withResolvers();
+    try {
+      await Promise.all(files.map((one) => one.hold(ready.promise)));
+      return await work(files);
+    } finally {
+      ready.resolve();
+    }
   }
 
   return {
     open,
-    async leave(path) {
-      const files = at(path);
-      if (!files.length) return;
-      await Promise.all(files.map((one) => one.commit()));
-      const file = await files[0].handle.getFile();
-      const left = inMemory(new Uint8Array(await file.arrayBuffer()), await attrOf(path, files[0]));
-      for (const one of files) one.left = left;
-    },
-    async moving(from, to) {
-      const files = at(from);
-      await Promise.all(files.map((one) => one.commit()));
-      return (handle) => {
+    leaving: (path, remove) =>
+      held(path, async (files) => {
+        if (!files.length) return remove();
+        const file = await files[0].handle.getFile();
+        const left = inMemory(
+          new Uint8Array(await file.arrayBuffer()),
+          await attrOf(path, files[0])
+        );
+        await remove();
+        for (const one of files) one.left = left;
+      }),
+    moving: (from, to, move) =>
+      held(from, async (files) => {
+        const handle = await move();
         for (const one of files) Object.assign(one, { path: to, handle });
-      };
-    },
+      }),
   };
 }

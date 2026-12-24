@@ -375,6 +375,23 @@ describe('files', () => {
       }
     });
 
+  test('a file that root gives away in the guest is not user’s, also after a restart', async (t) => {
+    if (skipWithout(ENGINE, DEBIAN)) return t.skip(skipWithout(ENGINE, DEBIAN));
+    const { sh, page } = await boot(t, [ENGINE, DEBIAN]);
+    const cone = { user: 'cone', cwd: '/tmp' };
+    const given = await sh(
+      "linux sh -c 'umask 077; echo mine > /tmp/given; chown _apt:root /tmp/given; stat -c %U:%G /tmp/given; setpriv --reuid=_apt cat /tmp/given; echo root > /opt/roots; chown user:user /opt/roots; chmod 660 /opt/roots'; stat -c '%U %a' /tmp/given /opt/roots",
+      { cwd: '/tmp' }
+    );
+    assert.equal(given.stdout, '_apt:root\nmine\nroot 600\nroot 660\n', given.stderr);
+    for (const restarted of [false, true]) {
+      if (restarted) await page.evaluate(() => globalThis.sliccRestart());
+      const read = await sh('linux sh -c "id -u; cat /tmp/given; cat /opt/roots"', cone);
+      assert.equal(read.stdout, '1000\n', `restarted: ${restarted}`);
+      assert.equal(read.stderr.match(/ermission denied/g)?.length, 2, read.stderr);
+    }
+  });
+
   test('apt-get installs a package in Debian', async (t) => {
     if (skipWithout(ENGINE, DEBIAN)) return t.skip(skipWithout(ENGINE, DEBIAN));
     const { sh } = await boot(t, [ENGINE, DEBIAN]);
