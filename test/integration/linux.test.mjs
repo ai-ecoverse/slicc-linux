@@ -582,6 +582,21 @@ describe('users', () => {
       assert.ok((await disks()).some((disk) => disk.includes('-1002-scoop-two-')));
     });
 
+  test("the guest's user has the groups the user has in seven, and only those", async (t) => {
+    if (skipWithout(ENGINE, ALPINE)) return t.skip(skipWithout(ENGINE, ALPINE));
+    const { sh, page } = await boot(t, [ENGINE, ALPINE]);
+    const groups = async () => {
+      const done = await sh('linux id -G', { user: 'scoop-one', cwd: '/tmp' });
+      return done.stdout.trim().split(' ');
+    };
+    const image = await groups();
+    assert.ok(!image.includes('4321'), image.join());
+    for (const joins of [true, false]) {
+      await page.evaluate((on) => globalThis.sliccTeam('scoop-one', on), joins);
+      assert.deepEqual((await groups()).sort(), [...image, ...(joins ? ['4321'] : [])].sort());
+    }
+  });
+
   test('a program whose box stops says so, and nothing of the box stays', async (t) => {
     if (skipWithout(ENGINE, ALPINE)) return t.skip(skipWithout(ENGINE, ALPINE));
     const { sh, page } = await boot(t, [ENGINE, ALPINE]);

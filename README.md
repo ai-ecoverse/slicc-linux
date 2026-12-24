@@ -141,7 +141,7 @@ linux.info;                                               // { state, distro, ne
 linux.restart();                                          // stop the box; the next call boots it again
 ```
 
-`stamp` is the kernel's stamp of the program that asks (`request.stamp`) and picks that user's box. Without it, `guest()` gives the box that root and `cone` share, and `linux.user()` refuses anyone else.
+`stamp` is the kernel's stamp of the program that asks (`request.stamp`) and picks that user's box. Call `guest()` for each program, since a user's box may have rested in between. Without it, `guest()` gives the box that root and `cone` share, and `linux.user()` refuses anyone else.
 
 It rejects with `code` 126 and the `explain()` text when the image, box64 or the kernel is missing, and with `layers` naming a layer that isn't installed.
 
