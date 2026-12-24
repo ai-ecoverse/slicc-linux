@@ -198,6 +198,26 @@ function mutations({ dir, entry, setMode, told, made, forget, carry, helpers }) 
   };
 }
 
+const LATE = [20, 60, 200, 600];
+const unseen = (error) =>
+  error?.code === 'ENOENT' || /ENOENT|No such file/.test(String(error?.message));
+const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+async function landed(chmod, at, modes) {
+  const mode = modes.get(at);
+  for (const wait of [...LATE, 0]) {
+    try {
+      await chmod(at, mode);
+      if (modes.get(at) === mode) modes.delete(at);
+      return true;
+    } catch (error) {
+      if (!wait || !unseen(error)) return false;
+      await pause(wait);
+      if (modes.get(at) !== mode) return true;
+    }
+  }
+}
+
 export function opfsFs(
   root,
   { FsError, uid = 1000, gid = 1000, hide = [], meta, chmod, notice } = {}
@@ -295,16 +315,10 @@ export function opfsFs(
   const unsynced = new Set();
   async function sync(path) {
     const at = key(path);
-    const mode = modes.get(at);
-    if (!chmod || mode === undefined) return;
-    try {
-      await chmod(at, mode);
-      unsynced.delete(at);
-      if (modes.get(at) === mode) modes.delete(at);
-      meta?.forget?.(at);
-    } catch {
-      unsynced.add(at);
-    }
+    if (!chmod || !modes.has(at)) return;
+    if (await landed(chmod, at, modes)) unsynced.delete(at);
+    else unsynced.add(at);
+    meta?.forget?.(at);
   }
 
   async function setMode(path, mode, kind) {
