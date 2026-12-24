@@ -115,11 +115,11 @@ test('in seven, a scoop has a Linux box of its own and adds a package to it', {
     }, script);
   await bios.sh(page, 'umask 077; echo root > /opt/private');
   const own = await scoop(
-    `/home/elf-static hello; echo seven > a; chmod 600 a; linux sh -c 'cat a; echo guest >> a; cat /opt/private; sudo cat /opt/private; mkdir -p p/usr/bin; printf "#!/bin/sh\\necho packed\\n" > p/usr/bin/packed; chmod 755 p/usr/bin/packed; apk mkpkg --info name:packed --info version:1-r0 --files p --output packed.apk && sudo apk add -q --no-network --allow-untrusted ./packed.apk; packed'; cat a; stat -c '%U %a' a packed.apk`
+    `echo seven > a; chmod 600 a; linux sh -c 'cat a; echo guest >> a; cat /opt/private; sudo cat /opt/private; mkdir -p p/usr/bin; printf "#!/bin/sh\\necho packed\\n" > p/usr/bin/packed; chmod 755 p/usr/bin/packed; apk mkpkg --info name:packed --info version:1-r0 --files p --output packed.apk && sudo apk add -q --no-network --allow-untrusted ./packed.apk; packed'; cat a; stat -c '%U %a' a packed.apk; /home/elf-static hello`
   );
   assert.equal(
     own.stdout,
-    'hello from aarch64 linux, 1 args\nseven\npacked\nseven\nguest\nscoop-web 600\nscoop-web 644\n',
+    'seven\npacked\nseven\nguest\nscoop-web 600\nscoop-web 644\nhello from aarch64 linux, 1 args\n',
     own.stderr
   );
   assert.equal(own.stderr.match(/ermission denied/g)?.length, 2, own.stderr);
