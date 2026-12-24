@@ -516,7 +516,10 @@ describe('users', () => {
       assert.equal(gone.stdout, 'still here\n', gone.stderr);
       await page.evaluate(() => globalThis.sliccRestart());
       assert.equal((await sh('linux packed', one)).stdout, 'packed\n');
-      const two = await sh('linux packed; linux sudo -n id -u', { ...one, user: 'scoop-two' });
+      const two = await sh('linux packed; linux sudo -n id -u', {
+        user: 'scoop-two',
+        cwd: '/tmp',
+      });
       assert.equal(two.stdout, '0\n');
       const disks = () => page.evaluate(() => globalThis.sliccDisks());
       const own = `kwdisk:slicc-linux-${name.toLowerCase()}-1001-scoop-one-v1`;

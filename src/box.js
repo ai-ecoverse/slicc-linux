@@ -5,6 +5,7 @@ import { argv0Shell, bindScript, LINUX_RESERVED, plainMount } from './paths.js';
 
 export const LAYERS = '/run/slicc/layers';
 export const DATA = '/data';
+export const SYNC_MS = 5000;
 export const BOX64_BINFMT =
   ':box64:M::\\x7fELF\\x02\\x01\\x01\\x00\\x00\\x00\\x00\\x00\\x00\\x00\\x00\\x00\\x02\\x00\\x3e\\x00:\\xff\\xff\\xff\\xff\\xff\\xfe\\xfe\\x00\\xff\\xff\\xff\\xff\\xff\\xff\\xff\\xff\\xfe\\xff\\xff\\xff:/usr/bin/box64:';
 
@@ -130,6 +131,11 @@ function disksOf({ layers, data, lock }) {
       optional: true,
     });
   return disks;
+}
+
+async function shutDown({ vm, data }) {
+  if (data) await vm.sync({ timeout: SYNC_MS }).catch(() => {});
+  vm.stop();
 }
 
 async function runRoot(vm, script, what, log, args = []) {
@@ -271,7 +277,7 @@ export function linuxBox({
   function stop() {
     turn += 1;
     const ending = current ? over : started?.catch(() => {});
-    current?.vm.stop();
+    if (current) void shutDown(current);
     started = null;
     current = null;
     info.state = 'off';
