@@ -5,6 +5,7 @@ import { argv0Shell, bindScript, LINUX_RESERVED, plainMount } from './paths.js';
 
 export const LAYERS = '/run/slicc/layers';
 export const DATA = '/data';
+export const SYNC_MS = 5000;
 export const BOX64_BINFMT =
   ':box64:M::\\x7fELF\\x02\\x01\\x01\\x00\\x00\\x00\\x00\\x00\\x00\\x00\\x00\\x00\\x02\\x00\\x3e\\x00:\\xff\\xff\\xff\\xff\\xff\\xfe\\xfe\\x00\\xff\\xff\\xff\\xff\\xff\\xff\\xff\\xff\\xfe\\xff\\xff\\xff:/usr/bin/box64:';
 
@@ -39,9 +40,17 @@ const LOCKED = [
   plainMount(MOUNT),
   'for name in symlinks hardlinks; do echo 1 > /proc/sys/fs/protected_$name; done',
 ];
-const PLAIN = `! grep '^kw9p:' /proc/mounts | grep -v nosuid,nodev`;
+const PLAIN = [
+  "grep -q '^kw9p:' /proc/mounts",
+  "! grep '^kw9p:' /proc/mounts | grep -v nosuid,nodev",
+].join(' && ');
 
-export function lockScript(image) {
+const OWN_ROOT = [
+  "if [ -d /etc/sudoers.d ]; then echo TMPDIR=/var/tmp > /etc/slicc-root-env; printf 'Defaults env_file=/etc/slicc-root-env\\nuser ALL=(ALL:ALL) NOPASSWD: ALL\\n' > /etc/sudoers.d/slicc-user; chmod 0440 /etc/sudoers.d/slicc-user; fi",
+  "if [ -d /etc/doas.d ]; then echo 'permit nopass keepenv user' > /etc/doas.d/slicc-user.conf; chmod 0400 /etc/doas.d/slicc-user.conf; fi",
+];
+
+export function lockScript(image, own = false) {
   if (!image)
     return [
       ...LOCKED,
@@ -56,8 +65,23 @@ export function lockScript(image) {
     ].join('\n');
   return [
     ...LOCKED,
-    `rm -f ${GRANTS.join(' ')}`,
+    ...(own ? OWN_ROOT : [`rm -f ${GRANTS.join(' ')}`]),
     "if [ -d /etc/doas.d ]; then printf 'permit nopass keepenv root\\n' > /etc/doas.d/slicc-root.conf; chmod 0400 /etc/doas.d/slicc-root.conf; fi",
+    '',
+  ].join('\n');
+}
+
+export function groupScript(groups) {
+  if (!groups.length) return '';
+  return [
+    'set -e',
+    'for id in "$@"; do',
+    '  if grep -q "^[^:]*:[^:]*:$id:" /etc/group; then',
+    '    sed -i "/^[^:]*:[^:]*:$id:/{/[:,]user\\(,\\|$\\)/!{s/[^:]$/&,/;s/$/user/;};}" /etc/group',
+    '  else',
+    '    echo "seven-$id:x:$id:user" >> /etc/group',
+    '  fi',
+    'done',
     '',
   ].join('\n');
 }
@@ -73,19 +97,23 @@ export function layerMounts(layers) {
 
 export async function holdLock(locks, name) {
   if (!locks?.request) return { held: false, release() {} };
-  let release = () => {};
+  let done = () => {};
+  let settled;
   const held = await new Promise((resolve) => {
-    locks
+    settled = locks
       .request(name, { ifAvailable: true }, (lock) => {
-        if (!lock) return resolve(false);
-        resolve(true);
-        return new Promise((done) => {
-          release = done;
-        });
+        resolve(Boolean(lock));
+        return lock ? new Promise((free) => (done = free)) : undefined;
       })
       .catch(() => resolve(false));
   });
-  return { held, release: () => release() };
+  return {
+    held,
+    release() {
+      done();
+      return settled;
+    },
+  };
 }
 
 function disksOf({ layers, data, lock }) {
@@ -105,9 +133,17 @@ function disksOf({ layers, data, lock }) {
   return disks;
 }
 
-async function runRoot(vm, script, what, log) {
+async function shutDown({ vm, data }) {
+  if (data) await vm.sync({ timeout: SYNC_MS }).catch(() => {});
+  vm.stop();
+}
+
+async function runRoot(vm, script, what, log, args = []) {
   if (!script) return true;
-  const done = await vm.exec('sh', ['-c', script], { user: 'root', env: { TMPDIR: '/run' } });
+  const done = await vm.exec('sh', ['-c', script, 'sh', ...args.map(String)], {
+    user: 'root',
+    env: { TMPDIR: '/run' },
+  });
   if (done.exitCode === 0) return true;
   log(`${what} failed: ${(done.stderr || done.stdout).trim()}`);
   return false;
@@ -121,6 +157,8 @@ export function linuxBox({
   worker = true,
   cpus = 1,
   root,
+  own = false,
+  groups = [],
   fs,
   dial,
   ca = () => readCa(root),
@@ -131,6 +169,9 @@ export function linuxBox({
 }) {
   let started = null;
   let current = null;
+  let leaving = Promise.resolve();
+  let over = null;
+  let turn = 0;
   const name = distro?.name ?? 'none';
   const info = {
     state: 'off',
@@ -156,28 +197,30 @@ export function linuxBox({
     return ok ? info.net : 'off';
   }
 
-  async function createVm(unkernel, lock, backend) {
+  async function createVm(unkernel, lock, backend, files) {
     return unkernel.createKernel({
       ...(distro ? { distro: distro.url } : {}),
       worker,
       ...(worker && cpus > 1 ? { cpus } : {}),
       ...(backend ? { net: backend } : {}),
       disks: disksOf({ layers, data, lock }),
-      mounts: {
-        [MOUNT]: fs({ FsError: unkernel.FsError, hide: HIDDEN }),
-      },
+      mounts: { [MOUNT]: files },
       log: (line) => log(line),
     });
   }
 
-  async function prepare(vm, lock) {
-    if (!(await runRoot(vm, lockScript(Boolean(distro)), 'first setup', log)))
-      throw new Error("the Linux box couldn't set up its users and mounts");
-    const shared = new Set(distro ? sharedDirs(await topNames(root), LINUX_RESERVED) : []);
+  async function prepare(vm, lock, files) {
+    if (!(await runRoot(vm, lockScript(Boolean(distro), own), 'first setup', log)))
+      throw new Error("it couldn't set up its users and mounts");
+    await runRoot(vm, groupScript(groups), 'groups', log, groups);
+    const reserved = own ? new Set([...LINUX_RESERVED, 'root']) : LINUX_RESERVED;
+    const shared = new Set(
+      distro ? sharedDirs(await (files.top?.() ?? topNames(root)), reserved) : []
+    );
     if (shared.size && !(await runRoot(vm, bindScript([...shared]), 'bind mounts', log)))
       shared.clear();
     if (!(await runRoot(vm, PLAIN, 'checking the mounts', log)))
-      throw new Error("the Linux box couldn't set up its users and mounts");
+      throw new Error("it couldn't set up its users and mounts");
     const mounted = await runRoot(vm, layerScript(layers, distro ? 1 : 0), 'layers', log);
     const probe =
       data && lock.held ? await vm.exec('mountpoint', ['-q', DATA]).catch(() => ({})) : {};
@@ -186,6 +229,8 @@ export function linuxBox({
   }
 
   async function boot() {
+    const mine = turn;
+    await leaving;
     const began = now();
     info.state = 'booting';
     const unkernel = await load();
@@ -193,50 +238,74 @@ export function linuxBox({
       ? await holdLock(locks, `slicc-linux:${data}`)
       : { held: false, release() {} };
     const backend = wired && !worker ? sevenBackend({ dial }) : null;
-    const vm = await createVm(unkernel, lock, backend);
-    const prepared = await prepare(vm, lock);
-    const shell = await argv0Shell(vm);
-    const net = wired ? await connect(vm, Boolean(backend)) : 'off';
-    const target = { vm, ...prepared, shell, net, env: envOf(net) };
-    await setup(vm, target);
-    void vm.exited.then(() => {
-      if (current === target) {
-        started = null;
-        current = null;
-        info.state = 'off';
-      }
+    let files;
+    let vm;
+    const release = () => {
       backend?.close();
-      lock.release();
-    });
-    current = target;
-    info.state = 'ready';
-    info.bootMs = Math.round(now() - began);
-    return target;
+      return lock.release();
+    };
+    try {
+      files = await fs({ FsError: unkernel.FsError, hide: HIDDEN, onGone: () => void stop() });
+      vm = await createVm(unkernel, lock, backend, files);
+      const prepared = await prepare(vm, lock, files);
+      const shell = await argv0Shell(vm);
+      const net = wired ? await connect(vm, Boolean(backend)) : 'off';
+      const target = { vm, ...prepared, shell, net, env: envOf(net) };
+      await setup(vm, target);
+      if (turn !== mine) throw new Error('it was stopped');
+      over = vm.exited.then(() => {
+        if (current === target) {
+          started = null;
+          current = null;
+          info.state = 'off';
+        }
+        return release();
+      });
+      current = target;
+      info.state = 'ready';
+      info.bootMs = Math.round(now() - began);
+      return target;
+    } catch (error) {
+      files?.close?.();
+      vm?.stop();
+      await vm?.exited;
+      await release();
+      throw error;
+    }
+  }
+
+  function stop() {
+    turn += 1;
+    const ending = current ? over : started?.catch(() => {});
+    if (current) void shutDown(current);
+    started = null;
+    current = null;
+    info.state = 'off';
+    leaving = Promise.all([leaving, ending]);
+    return leaving;
   }
 
   return {
     info,
     name,
+    groups,
     layers: layers.map((layer) => layer.id),
     get running() {
       return current !== null;
     },
     start() {
-      started ??= boot().catch((error) => {
-        started = null;
-        info.state = 'failed';
-        info.error = error?.message ?? String(error);
+      if (started) return started;
+      const own = boot().catch((error) => {
+        if (started === own) {
+          started = null;
+          info.state = 'failed';
+          info.error = error?.message ?? String(error);
+        }
         throw error;
       });
-      return started;
+      started = own;
+      return own;
     },
-    async stop() {
-      const booting = started;
-      started = null;
-      const target = current ?? (await booting?.catch(() => null));
-      current = null;
-      info.state = 'off';
-      target?.vm.stop();
-    },
+    stop,
   };
 }

@@ -37,6 +37,11 @@
         "args": [
           "--binfmt"
         ]
+      },
+      "linux-files": {
+        "abi": "js",
+        "module": "dist/files.mjs",
+        "helper": true
       }
     },
     "binfmt": {

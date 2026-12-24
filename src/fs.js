@@ -411,7 +411,10 @@ export function kernelMeta(client, { ttl = 1000, now = () => Date.now() } = {}) 
   const meta = (path) => {
     const hit = cache.get(path);
     if (hit && now() - hit.at < ttl) return hit.value;
-    const value = ask(path).catch(() => undefined);
+    const value = ask(path).catch(() => {
+      cache.delete(path);
+      return undefined;
+    });
     cache.set(path, { at: now(), value });
     return value;
   };

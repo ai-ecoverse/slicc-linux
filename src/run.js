@@ -1,7 +1,16 @@
 import { refuse } from '@ai-ecoverse/slicc-runtime/page';
 import { guestPath } from '@ai-ecoverse/slicc-runtime/paths';
+import { ownerOf } from './helpers.js';
 import { exitOf, guestUser, launchPlan, linuxEnv } from './paths.js';
 
+export const STOPPED_MS = 1000;
+export const KILLED = 137;
+export const LOST = 255;
+const UPDATE = [
+  "linux: update Windows too, so that this user's 64-bit Windows programs run:",
+  '  Install / Update → Optional packages → Windows → Update, or: pnpm add -g @ai-ecoverse/slicc-windows',
+  '',
+].join('\n');
 export const FORWARDED = ['SIGINT', 'SIGTERM', 'SIGHUP', 'SIGQUIT', 'SIGUSR1', 'SIGUSR2'];
 
 async function pump(stream, write) {
@@ -60,50 +69,86 @@ export async function runChild(request, child, info = {}) {
   await Promise.allSettled(outputs);
   if (end.type === 'error')
     throw end.error instanceof Error ? end.error : new Error(String(end.error));
+  if (end.type === 'lost') throw refuse(`${request.argv0}: the Linux box lost the program\n`, LOST);
   return exitOf(end);
+}
+
+export async function startBox(box, argv0) {
+  try {
+    return await box.start();
+  } catch (error) {
+    const why = String(error?.message ?? error).trim();
+    throw refuse(`${argv0}: the Linux box couldn't start: ${why}\n`);
+  }
+}
+
+async function stoppedBy(vm, waitMs) {
+  let timer;
+  const late = new Promise((resolve) => {
+    timer = setTimeout(() => resolve(false), waitMs);
+  });
+  return Promise.race([vm.exited.then(() => true), late]).finally(() => clearTimeout(timer));
+}
+
+async function untilStopped(vm, argv0, work) {
+  try {
+    return await work();
+  } catch (error) {
+    if (!(await stoppedBy(vm, STOPPED_MS))) throw error;
+    throw refuse(`${argv0}: the Linux box was stopped, and the program with it\n`, KILLED);
+  }
 }
 
 export function runner(linux, { now = () => performance.now() } = {}) {
   return async function run(request) {
+    const owner = ownerOf(request.stamp, request.argv0);
     const asked = now();
-    const picked = await linux.pick(request);
+    const picked = await linux.pick(request, owner);
     if (picked.refused) throw refuse(picked.refused);
     const { choice, installed } = picked;
-    const box = await linux.boxFor(choice.distro, installed);
-    return linux.hold(choice.distro, async () => {
-      const target = await box.start();
+    const box = await linux.boxFor(choice.distro, installed, owner);
+    return linux.hold(choice.distro, owner, async () => {
+      const target = await startBox(box, request.argv0);
       if (choice.box64 && !target.layers.box64)
         throw refuse(`${request.argv0}: box64 is installed, but the Linux box couldn't mount it\n`);
       const waitMs = Math.round(now() - asked);
-      const { child, spawnMs } = await spawnIn(target, request, {
-        box64: choice.box64,
-        now,
-      });
-      return runChild(request, child, {
-        waitMs,
-        spawnMs,
-        distro: choice.distro,
+      return untilStopped(target.vm, request.argv0, async () => {
+        const { child, spawnMs } = await spawnIn(target, request, {
+          box64: choice.box64,
+          now,
+        });
+        return runChild(request, child, {
+          waitMs,
+          spawnMs,
+          distro: choice.distro,
+        });
       });
     });
   };
 }
 
-export function guestApi(linux, box, target, distro) {
+export function guestApi(linux, box, target, distro, owner) {
   const map = (path) => guestPath(path, target.shared);
-  const held = (work) => linux.hold(distro, work);
+  const held = (work) => linux.hold(distro, owner, work);
+  const user = (stamp) => {
+    if (ownerOf(stamp)?.uid === owner?.uid) return guestUser(stamp);
+    throw refuse(owner ? "linux: this box is another user's\n" : UPDATE);
+  };
   return {
     distro,
     info: box.info,
     layers: { ...target.layers },
     data: target.data,
     vm: target.vm,
-    async spawn(file, args = [], options = {}) {
-      const release = linux.retain(distro);
+    async spawn(file, args = [], { background = false, ...options } = {}) {
+      const release = linux.retain(distro, owner);
       try {
         const child = await target.vm.spawn(file, args, options);
-        void Promise.resolve(child.ended)
-          .finally(release)
-          .catch(() => {});
+        if (background) release();
+        else
+          void Promise.resolve(child.ended)
+            .finally(release)
+            .catch(() => {});
         return child;
       } catch (error) {
         release();
@@ -112,7 +157,7 @@ export function guestApi(linux, box, target, distro) {
     },
     exec: (file, args = [], options = {}) => held(() => target.vm.exec(file, args, options)),
     path: map,
-    user: guestUser,
+    user,
     env: (env = {}) => ({ ...linuxEnv(env, map), ...target.env }),
     restart: () => box.stop(),
   };

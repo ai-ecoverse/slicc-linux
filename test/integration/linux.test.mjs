@@ -415,7 +415,7 @@ describe('files', () => {
 });
 
 describe('users', () => {
-  test("a non-root seven user is the guest's user, and gets no sudo from the image", async (t) => {
+  test("seven's user cone is the guest's user, and gets no sudo from the image", async (t) => {
     const why = skipWithout(ENGINE, ALPINE, DEBIAN);
     if (why) return t.skip(why);
     const { sh, page } = await boot(t, [ENGINE, ALPINE, DEBIAN]);
@@ -438,6 +438,127 @@ describe('users', () => {
     assert.match(guestSudo.stderr, /password is required/);
     const root = await sh('linux sudo -n id -u; linux ./elf-glibc ids');
     assert.equal(root.stdout, '0\nuid=0 gid=0\n', root.stderr);
+  });
+
+  const ONE = { uid: 1001, gid: 1001, user: 'scoop-one', groups: [1001, 100] };
+  const helpers = (page) =>
+    page.evaluate(async () =>
+      (await globalThis.sliccPs()).filter((row) => /linux-files/.test(row))
+    );
+
+  test('each other user has a box of their own, with their own files', async (t) => {
+    if (skipWithout(ENGINE, ALPINE)) return t.skip(skipWithout(ENGINE, ALPINE));
+    const { sh, page } = await boot(t, [ENGINE, ALPINE]);
+    const one = { user: 'scoop-one', cwd: '/home/scoop-one' };
+    const two = { user: 'scoop-two', cwd: '/tmp' };
+    await sh('umask 077; echo root > /opt/private');
+    await sh('echo two > ~/named', { user: 'scoop-two', cwd: '/home/scoop-two' });
+    const own = await sh(
+      "echo seven > a; chmod 600 a; linux sh -c 'cat a; echo guest >> a; umask 077; echo b > b; mv b c; ln -s c l; touch -d @1000000000 c; stat -c \"%u %a\" a; id -u'; cat a l; stat -c '%U %a %Y %n' c; cp /home/t/elf-static tool; ./tool ids",
+      one
+    );
+    assert.equal(
+      own.stdout,
+      'seven\n1000 600\n1000\nseven\nguest\nb\nscoop-one 600 1000000000 c\nuid=1000 gid=1000\n',
+      own.stderr
+    );
+    const other = await sh(
+      'export USER=root LOGNAME=root HOME=/root; linux sh -c "cat /home/scoop-one/a; cat /opt/private; echo x > /opt/new; echo two > /tmp/two"; stat -c %U /tmp/two',
+      two
+    );
+    assert.equal(other.stdout, 'scoop-two\n');
+    assert.equal(other.stderr.match(/ermission denied/g)?.length, 3, other.stderr);
+    const inside = await page.evaluate(
+      (stamp) =>
+        globalThis.sliccGuest({
+          distro: 'alpine',
+          stamp,
+          user: 'root',
+          script:
+            'id -u; cat /home/scoop-one/a; cat /opt/private; ls /home/scoop-two; cat /home/scoop-two/named; echo x > /mnt/slicc/etc/x; ls /mnt/slicc | grep -c -e proc -e dev -e sys',
+        }),
+      ONE
+    );
+    assert.equal(inside.stdout, '0\nseven\nguest\n0\n', inside.stderr);
+    assert.equal(inside.stderr.match(/ermission denied/g)?.length, 3, inside.stderr);
+    const [first, second, alone] = await Promise.all([
+      sh('linux sleep 4', one),
+      sh('sleep 2; linux sh -c "ps | grep -c [s]leep.4"', two),
+      sh('linux-files; echo "status=$?"', two),
+    ]);
+    assert.deepEqual([first.status, second.stdout], [0, '0\n']);
+    assert.equal(alone.stdout, 'status=0\n');
+    assert.deepEqual((await helpers(page)).map((row) => row.slice(0, 4)).sort(), ['1001', '1002']);
+  });
+
+  const PACKAGE = {
+    Alpine:
+      'apk mkpkg --info name:packed --info version:1-r0 --files p --output packed.apk && sudo apk add -q --no-network --allow-untrusted ./packed.apk',
+    Debian:
+      'mkdir p/DEBIAN; printf "Package: packed\\nVersion: 1\\nArchitecture: all\\nMaintainer: x <x@example.test>\\nDescription: x\\n" > p/DEBIAN/control; dpkg-deb -b p packed.deb >/dev/null && sudo apt-get install -y ./packed.deb >/dev/null; sudo sh -c "f=\\$(mktemp); chown _apt \\$f; setpriv --reuid=_apt test -r \\$f || echo unreadable; rm \\$f"',
+  };
+  for (const [name, image] of [
+    ['Alpine', ALPINE],
+    ['Debian', DEBIAN],
+  ])
+    test(`a user adds packages to a box of their own, in ${name}`, async (t) => {
+      if (skipWithout(ENGINE, image)) return t.skip(skipWithout(ENGINE, image));
+      const { sh, page } = await boot(t, [ENGINE, image]);
+      const one = { user: 'scoop-one', cwd: '/home/scoop-one' };
+      const added = await sh(
+        `linux sh -c 'sudo -n id -u; mkdir -p p/usr/bin; printf "#!/bin/sh\\necho packed\\n" > p/usr/bin/packed; chmod 755 p/usr/bin/packed; ${PACKAGE[name]}; packed; sudo sh -c "echo x > /mnt/slicc/etc/x"'; ls /etc/x`,
+        one
+      );
+      assert.equal(added.stdout, '0\npacked\n', added.stderr);
+      assert.match(added.stderr, /ermission denied/);
+      const gone = await sh(
+        `linux sh -c 'cd /tmp; exec 3>f 4<f; rm f; echo still here >&3; cat <&4'`,
+        one
+      );
+      assert.equal(gone.stdout, 'still here\n', gone.stderr);
+      await page.evaluate(() => globalThis.sliccRestart());
+      assert.equal((await sh('linux packed', one)).stdout, 'packed\n');
+      const two = await sh('linux packed; linux sudo -n id -u', {
+        user: 'scoop-two',
+        cwd: '/tmp',
+      });
+      assert.equal(two.stdout, '0\n');
+      const disks = () => page.evaluate(() => globalThis.sliccDisks());
+      const own = `kwdisk:slicc-linux-${name.toLowerCase()}-1001-scoop-one-v1`;
+      assert.ok((await disks()).includes(own), (await disks()).join());
+      await page.evaluate(() => globalThis.sliccLeave('scoop-one'));
+      const after = await sh('linux packed; linux id -u', { user: 'scoop-one', cwd: '/tmp' });
+      assert.equal(after.stdout, '1000\n');
+      assert.ok(!(await disks()).includes(own), (await disks()).join());
+      assert.ok((await disks()).some((disk) => disk.includes('-1002-scoop-two-')));
+    });
+
+  test('a program whose box stops says so, and nothing of the box stays', async (t) => {
+    if (skipWithout(ENGINE, ALPINE)) return t.skip(skipWithout(ENGINE, ALPINE));
+    const { sh, page } = await boot(t, [ENGINE, ALPINE]);
+    const as = { user: 'scoop-one', cwd: '/tmp' };
+    await sh('linux true', as);
+    const running = sh('linux sleep 60; echo "status=$?"', as);
+    await new Promise((resolve) => setTimeout(resolve, 2000));
+    await page.evaluate(() => globalThis.sliccRestart());
+    const ended = await running;
+    assert.equal(ended.stdout, 'status=137\n');
+    assert.equal(ended.stderr, 'sleep: the Linux box was stopped, and the program with it\n');
+    assert.deepEqual(await helpers(page), []);
+    const again = await sh('linux id -u', as);
+    assert.equal(again.stdout, '1000\n', again.stderr);
+  });
+
+  test("a user whose box can't start gets no other box", async (t) => {
+    if (skipWithout(ENGINE, ALPINE)) return t.skip(skipWithout(ENGINE, ALPINE));
+    const { sh } = await boot(t, [ENGINE, ALPINE]);
+    await sh(
+      'linux true; rm /opt/slicc/runtimes/node_modules/@ai-ecoverse/slicc-linux/dist/files.mjs'
+    );
+    const done = await sh('linux id -u; echo "status=$?"', { user: 'scoop-one', cwd: '/tmp' });
+    assert.equal(done.stdout, 'status=126\n');
+    assert.match(done.stderr, /^id: the Linux box couldn't start: /);
+    assert.equal((await sh('linux id -u')).stdout, '0\n');
   });
 
   test('an image older than the kernel is refused by name, with the exact image that fits', async (t) => {
@@ -561,6 +682,8 @@ describe('updates', () => {
       `${'hello from aarch64 linux, 1 args\n'.repeat(2)}kept\n`,
       after.stderr
     );
+    const other = await sh('linux id -u', { user: 'scoop-one', cwd: '/tmp' });
+    assert.equal(other.stdout, '1000\n', other.stderr);
     const now = await sh('linux uname -r');
     t.diagnostic(`${old.stdout.trim()} → ${now.stdout.trim()}`);
   });

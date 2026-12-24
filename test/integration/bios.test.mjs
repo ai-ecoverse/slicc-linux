@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { after, before, test } from 'node:test';
 import { pathToFileURL } from 'node:url';
-import { BOX64, DEBIAN, ENGINE, listFiles, packages, root, SELF } from './packages.mjs';
+import { ALPINE, BOX64, DEBIAN, ENGINE, listFiles, packages, root, SELF } from './packages.mjs';
 
 const BIOS = process.env.SLICC_BIOS_DIR;
 const KERNEL = process.env.SLICC_KERNEL_TARBALL;
@@ -97,4 +97,36 @@ test('in seven, glibc and x86-64 programs run in the Debian box', { skip: SKIP }
     'hello from aarch64 linux, 1 args\nhello from x86-64 linux, 1 args\nstatus=4\n',
     ran.stderr
   );
+});
+
+test('in seven, a scoop has a Linux box of its own and adds a package to it', {
+  skip: SKIP,
+}, async (t) => {
+  if (!dirs[ALPINE]) return t.skip('needs slicc-alpine (SLICC_LINUX_PACKAGES)');
+  const page = await seven(t, [ENGINE, ALPINE]);
+  const scoop = (script) =>
+    page.evaluate(async (script) => {
+      const source = globalThis.sliccAgentSource();
+      await source.users.add({ name: 'scoop-web' });
+      const client = await source.client({ user: 'scoop-web', agentId: 'scoop:web' });
+      const done = await client.run(['bash', '-c', script], { cwd: '/home/scoop-web' });
+      await client.close();
+      return done;
+    }, script);
+  await bios.sh(page, 'umask 077; echo root > /opt/private');
+  const own = await scoop(
+    `echo seven > a; chmod 600 a; linux sh -c 'cat a; echo guest >> a; cat /opt/private; sudo cat /opt/private; mkdir -p p/usr/bin; printf "#!/bin/sh\\necho packed\\n" > p/usr/bin/packed; chmod 755 p/usr/bin/packed; apk mkpkg --info name:packed --info version:1-r0 --files p --output packed.apk && sudo apk add -q --no-network --allow-untrusted ./packed.apk; packed; sync'; cat a; stat -c '%U %a' a packed.apk; /home/elf-static hello`
+  );
+  assert.equal(
+    own.stdout,
+    'seven\npacked\nseven\nguest\nscoop-web 600\nscoop-web 644\nhello from aarch64 linux, 1 args\n',
+    own.stderr
+  );
+  assert.equal(own.stderr.match(/ermission denied/g)?.length, 2, own.stderr);
+  const root = await bios.sh(page, 'linux id -u; linux packed');
+  assert.equal(root.stdout, '0\n');
+  await bios.boot(page);
+  await page.until((name) => globalThis.sliccRuntimes?.status().active?.[name], SELF);
+  const again = await scoop('linux packed');
+  assert.equal(again.stdout, 'packed\n', again.stderr);
 });
