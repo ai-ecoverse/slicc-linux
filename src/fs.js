@@ -38,7 +38,7 @@ async function guarded(path, action) {
   }
 }
 
-function openFile(path, handle, flags, { setMode, attrOf, synced, told }) {
+function openFile(path, handle, flags, { setMode, attrOf, synced, saved }) {
   let writable = null;
   let writing = Promise.resolve();
   const commit = async () => {
@@ -46,8 +46,7 @@ function openFile(path, handle, flags, { setMode, attrOf, synced, told }) {
     if (!writable) return;
     const open = writable;
     writable = null;
-    await open.close();
-    told(path);
+    await saved(path, () => open.close());
   };
   const writer = async () => {
     writable ??= await handle.createWritable({ keepExistingData: true });
@@ -83,7 +82,7 @@ function openFile(path, handle, flags, { setMode, attrOf, synced, told }) {
       return guarded(path, () => attrOf(path, { kind: 'file', handle }));
     },
     async setattr(attr) {
-      if (attr.mode !== undefined) await setMode(path, attr.mode);
+      if (attr.mode !== undefined) await setMode(path, attr.mode, 'file');
       if (attr.size === undefined) return;
       await guarded(path, async () => {
         const stream = await writer();
@@ -99,7 +98,7 @@ function openFile(path, handle, flags, { setMode, attrOf, synced, told }) {
   };
 }
 
-function linkOps({ meta, hidden, key, uid, gid, entry, attrOf }) {
+function linkOps({ meta, hidden, key, owned, entry, attrOf }) {
   const linked = async (path) => {
     if (!meta || hidden.has(key(path))) return undefined;
     return (await meta(key(path)))?.link;
@@ -111,7 +110,7 @@ function linkOps({ meta, hidden, key, uid, gid, entry, attrOf }) {
         if (!(found instanceof Error)) return attrOf(path, found);
         const link = found.name === 'NotFoundError' ? await linked(path) : undefined;
         if (link === undefined) throw found;
-        return { type: 'symlink', mode: 0o777, uid, gid, size: link.length };
+        return { type: 'symlink', ...(await owned(path)), mode: 0o777, size: link.length };
       }),
     ...(meta
       ? {
@@ -126,7 +125,7 @@ function linkOps({ meta, hidden, key, uid, gid, entry, attrOf }) {
   };
 }
 
-function mutations({ dir, entry, setMode, told, modes, carry, key, helpers }) {
+function mutations({ dir, entry, setMode, told, made, forget, carry, helpers }) {
   return {
     create: (path, mode) =>
       guarded(path, async () => {
@@ -145,7 +144,8 @@ function mutations({ dir, entry, setMode, told, modes, carry, key, helpers }) {
         if (exists) throw fail('EEXIST', path);
         const handle = await parent.getFileHandle(name, { create: true });
         told(path);
-        await setMode(path, mode);
+        await made(path);
+        await setMode(path, mode, 'file');
         return openFile(
           path,
           handle,
@@ -165,7 +165,8 @@ function mutations({ dir, entry, setMode, told, modes, carry, key, helpers }) {
         if (exists) throw fail('EEXIST', path);
         await parent.getDirectoryHandle(name, { create: true });
         told(path);
-        await setMode(path, mode);
+        await made(path);
+        await setMode(path, mode, 'directory');
       }),
 
     remove: (path, isDir) =>
@@ -177,7 +178,7 @@ function mutations({ dir, entry, setMode, told, modes, carry, key, helpers }) {
         if (!isDir && found.kind === 'directory') throw fail('EISDIR', path);
         await parent.removeEntry(names.at(-1));
         told(path);
-        modes.delete(key(path));
+        forget(path);
       }),
 
     rename: (from, to) =>
@@ -231,19 +232,51 @@ export function opfsFs(
     return { kind: 'directory', handle: await parent.getDirectoryHandle(name) };
   }
 
-  function modeOf(path, kind) {
-    if (kind === 'directory') return 0o755;
-    return /\/bin\/[^/]+$/.test(key(path)) ? 0o755 : 0o644;
+  const own = new Map();
+  const above = (path) => key(parts(path).slice(0, -1).join('/'));
+  const bitsOf = (kind) => (kind === 'directory' ? 0o7777 : 0o777);
+
+  async function owns(path, given, modified) {
+    const mine = own.get(key(path));
+    if (!mine) return false;
+    const other = given && given.uid !== uid && given.uid !== (await meta(above(path)))?.uid;
+    if (!other && (mine.saving > 0 || !(modified > mine.at))) return true;
+    own.delete(key(path));
+    return false;
   }
 
-  async function owned(path, kind) {
-    const known = modes.get(key(path));
-    const given = known === undefined ? await meta?.(key(path)) : undefined;
-    return {
-      mode: known ?? given?.mode ?? modeOf(path, kind),
-      uid: given?.uid ?? uid,
-      gid: given?.gid ?? gid,
-    };
+  async function owned(path, kind, modified) {
+    const at = key(path);
+    const given = await meta?.(at);
+    const ids = (await owns(path, given, modified)) ? { uid, gid } : (given ?? {});
+    const mode = modes.get(at) ?? given?.mode ?? (kind === 'directory' ? 0o700 : 0o600);
+    return { mode: mode & bitsOf(kind), uid: ids.uid ?? 0, gid: ids.gid ?? 0 };
+  }
+
+  const keep = (path) => own.set(key(path), { at: Date.now(), saving: 0 });
+
+  async function made(path) {
+    const parent = await owned(above(path), 'directory');
+    const bits = parent.uid === uid ? 0o200 : parent.gid === gid ? 0o020 : 0o002;
+    if (parent.mode & bits) keep(path);
+  }
+
+  async function saved(path, save) {
+    const mine = own.get(key(path)) ?? {};
+    mine.saving += 1;
+    try {
+      await save();
+    } finally {
+      mine.saving -= 1;
+      mine.at = Date.now();
+    }
+    told(path);
+  }
+
+  function forget(path) {
+    modes.delete(key(path));
+    own.delete(key(path));
+    meta?.forget?.(key(path));
   }
 
   async function attrOf(path, found) {
@@ -252,7 +285,7 @@ export function opfsFs(
     const file = await found.handle.getFile();
     return {
       type: 'file',
-      ...(await owned(path, 'file')),
+      ...(await owned(path, 'file', file.lastModified)),
       size: file.size,
       mtimeMs: file.lastModified,
       ctimeMs: file.lastModified,
@@ -267,13 +300,15 @@ export function opfsFs(
     try {
       await chmod(at, mode);
       unsynced.delete(at);
+      if (modes.get(at) === mode) modes.delete(at);
+      meta?.forget?.(at);
     } catch {
       unsynced.add(at);
     }
   }
 
-  async function setMode(path, mode) {
-    modes.set(key(path), mode & 0o7777);
+  async function setMode(path, mode, kind) {
+    modes.set(key(path), mode & bitsOf(kind));
     meta?.forget?.(key(path));
     await sync(path);
   }
@@ -281,25 +316,19 @@ export function opfsFs(
   const synced = (path) => (unsynced.has(key(path)) ? sync(path) : undefined);
 
   async function carry(from, to, kind) {
-    const [was, now] = [key(from), key(to)];
-    const bits = kind === 'directory' ? 0o7777 : 0o1777;
-    const mode = (await owned(from, kind)).mode & bits;
+    const was = await owned(from, kind);
     return async () => {
-      const known = modes.has(was);
-      modes.delete(was);
-      modes.delete(now);
-      if (known) modes.set(now, mode);
-      for (const path of [was, now]) meta?.forget?.(path);
-      if ((await meta?.(now))?.mode === mode) return;
-      await chmod?.(now, mode).catch(() => {});
-      meta?.forget?.(now);
+      forget(from);
+      forget(to);
+      if (was.uid === uid) keep(to);
+      if ((await meta?.(key(to)))?.mode !== was.mode) await setMode(to, was.mode, kind);
     };
   }
 
-  const helpers = { setMode, attrOf, synced, told };
+  const helpers = { setMode, attrOf, synced, saved };
 
   return {
-    ...linkOps({ meta, hidden, key, uid, gid, entry, attrOf }),
+    ...linkOps({ meta, hidden, key, owned, entry, attrOf }),
 
     readdir: (path) =>
       guarded(path, async () => {
@@ -325,19 +354,18 @@ export function opfsFs(
         return file;
       }),
 
-    ...mutations({ dir, entry, setMode, told, modes, carry, key, helpers }),
+    ...mutations({ dir, entry, setMode, told, made, forget, carry, helpers }),
 
     setattr: (path, attr) =>
       guarded(path, async () => {
         const found = await entry(path);
-        if (attr.mode !== undefined) await setMode(path, attr.mode);
+        if (attr.mode !== undefined) await setMode(path, attr.mode, found.kind);
         if (attr.size !== undefined && found.kind === 'file') {
           const stream = await found.handle.createWritable({
             keepExistingData: true,
           });
           await stream.truncate(attr.size);
-          await stream.close();
-          told(path);
+          await saved(path, () => stream.close());
         }
       }),
 

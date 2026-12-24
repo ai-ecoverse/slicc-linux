@@ -60,6 +60,7 @@ function hostOf(root, { base, installed, runtimes }) {
 }
 
 async function start(root, config) {
+  state.config = config;
   state.module = await import(config.page);
   state.page = await state.module.activate(hostOf(root, config));
 }
@@ -69,19 +70,20 @@ globalThis.sliccUpdate = async (config) => {
   await start(await navigator.storage.getDirectory(), config);
 };
 
+globalThis.sliccRestart = () => globalThis.sliccUpdate(state.config);
+
 globalThis.sliccBoot = async (config) => {
   const root = await navigator.storage.getDirectory();
   const modes = await seed(root, config.files);
   localStorage.setItem('slicc-linux', JSON.stringify(config.options ?? {}));
   state.kernel = await createKernel({
     root,
-    users: 'off',
     network: { transport: guestTransport(fetchTransport()) },
     commands: { append: ['/opt/slicc/runtimes/node_modules'] },
     facades: { linux: { port: 7401 } },
   });
   for (const [path, mode] of modes) await state.kernel.chmod(path, mode);
-  await state.kernel.users.add({ name: 'tester' });
+  for (const name of ['cone', 'scoop-one']) await state.kernel.users.add({ name });
   await start(root, config);
   return true;
 };

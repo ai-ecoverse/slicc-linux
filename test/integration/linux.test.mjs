@@ -356,6 +356,51 @@ describe('files', () => {
       done.stderr
     );
   });
+
+  test("the guest shows a file's owner in seven", async (t) => {
+    if (skipWithout(ENGINE, ALPINE)) return t.skip(skipWithout(ENGINE, ALPINE));
+    const { sh } = await boot(t, [ENGINE, ALPINE]);
+    const as = { user: 'cone', cwd: '/tmp' };
+    const root = await sh("linux sh -c 'umask 077; echo root > /opt/made; stat -c %u /opt/made'");
+    assert.equal(root.stdout, '0\n', root.stderr);
+    const read = await sh('linux cat /opt/made; echo "status=$?"', as);
+    assert.equal(read.stdout, 'status=1\n');
+    assert.match(read.stderr, /Permission denied/);
+    const own = await sh(
+      "linux sh -c 'umask 077; echo mine > a; mv a b; cat b ; stat -c %u b; rm b; echo home > ~/c; cat ~/c'; cat ~/c",
+      as
+    );
+    assert.equal(own.stdout, 'mine\n1000\nhome\nhome\n', own.stderr);
+    await sh("linux sh -c 'echo open > /opt/later'; chmod 600 /opt/later");
+    const later = await sh('sleep 2; linux cat /opt/later; echo "status=$?"', as);
+    assert.equal(later.stdout, 'status=1\n');
+  });
+
+  for (const [name, id, images] of [
+    ['the box without an image', '', []],
+    ['Alpine', 'alpine\n', [ALPINE]],
+    ['Debian', 'debian\n', [DEBIAN]],
+  ])
+    test(`a program runs with its caller's ids in ${name}`, async (t) => {
+      if (skipWithout(ENGINE, ...images)) return t.skip(skipWithout(ENGINE, ...images));
+      const { sh, page } = await boot(t, [ENGINE, ...images]);
+      const as = { user: 'cone', cwd: '/tmp' };
+      const at = images.length ? '' : '/mnt/slicc';
+      const guest = (script) => sh(`linux sh -c '${script}'`, as);
+      const made = await guest(
+        `cp ${at}/home/t/elf-static ${at}/tmp/tool; chmod 6755 ${at}/tmp/tool; sed -n s/^ID=//p /etc/os-release 2>/dev/null`
+      );
+      assert.equal(made.stdout, id, made.stderr);
+      const seven = await sh('stat -c %a tool; cp /home/t/elf-static /opt/bits', { cwd: '/tmp' });
+      assert.equal(seven.stdout, '755\n', seven.stderr);
+      await sh('chmod 6755 /tmp/tool /opt/bits');
+      await page.evaluate(() => globalThis.sliccRestart());
+      const ids = await guest(
+        `for f in ${at}/tmp/tool ${at}/opt/bits; do $f sleep 1 >/dev/null & sleep 0.5; grep ^[UG]id: /proc/$!/status; done; grep ^kw9p: /proc/mounts | grep -vc nosuid,nodev`
+      );
+      const own = 'Uid:\t1000\t1000\t1000\t1000\nGid:\t1000\t1000\t1000\t1000\n';
+      assert.equal(ids.stdout, `${own}${own}0\n`, ids.stderr);
+    });
 });
 
 describe('users', () => {
@@ -363,7 +408,7 @@ describe('users', () => {
     const why = skipWithout(ENGINE, ALPINE, DEBIAN);
     if (why) return t.skip(why);
     const { sh, page } = await boot(t, [ENGINE, ALPINE, DEBIAN]);
-    const as = { user: 'tester', cwd: '/tmp' };
+    const as = { user: 'cone', cwd: '/tmp' };
     const bare = await sh('linux /home/t/elf-static ids', as);
     assert.equal(bare.stdout, 'uid=1000 gid=1000\n', bare.stderr);
     const alpine = await sh(

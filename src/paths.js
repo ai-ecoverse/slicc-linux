@@ -60,8 +60,15 @@ export function guestUser(stamp) {
   return stamp?.uid === 0 ? 'root' : 'user';
 }
 
+export const plainMount = (path) => `mount -o remount,bind,nosuid,nodev ${path}`;
+
 export function bindScript(dirs, mount = MOUNT) {
-  return dirs.map((dir) => `mkdir -p /${dir} && mount --bind ${mount}/${dir} /${dir}`).join(' && ');
+  return dirs
+    .map(
+      (dir) =>
+        `mkdir -p /${dir} && mount --bind ${mount}/${dir} /${dir} && ${plainMount(`/${dir}`)}`
+    )
+    .join(' && ');
 }
 
 export async function argv0Shell(vm, shells = SHELLS) {
