@@ -375,10 +375,10 @@ describe('files', () => {
       const { sh } = await boot(t, [ENGINE, image]);
       for (const user of ['root', 'cone']) {
         const done = await sh(
-          "linux sh -c 'cd /tmp; exec 3>f 4<f; echo one >&3; rm f; echo two >&3; cat <&4; exec 3>g; mv g h; echo three >&3; exec 3>&-; cat h; rm h; ls f g h 2>/dev/null'; echo four > f; cat f; rm f",
+          "linux sh -c 'cd /tmp; exec 3>f 4<f; echo one >&3; rm f; echo two >&3; cat <&4; exec 3>g; mv g h; echo three >&3; exec 3>&-; cat h; rm h; ls f g h 2>/dev/null; echo old > f; exec 5<f; rm f; echo newer > f; rm f; cat <&5'; echo four > f; cat f; rm f",
           { user, cwd: '/tmp' }
         );
-        assert.equal(done.stdout, 'one\ntwo\nthree\nfour\n', `${user}: ${done.stderr}`);
+        assert.equal(done.stdout, 'one\ntwo\nthree\nold\nfour\n', `${user}: ${done.stderr}`);
       }
     });
 

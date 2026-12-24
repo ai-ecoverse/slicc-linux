@@ -129,7 +129,7 @@ export function openFiles(guarded, helpers, most = LEFT_MAX) {
   }
 
   async function held(path, work) {
-    const files = [...all].filter((one) => key(one.path) === key(path));
+    const files = [...all].filter((one) => !one.left && key(one.path) === key(path));
     const ready = Promise.withResolvers();
     try {
       await Promise.all(files.map((one) => one.hold(ready.promise)));
