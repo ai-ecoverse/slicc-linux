@@ -344,11 +344,11 @@ describe('sudo approvals', () => {
 });
 
 describe('users', () => {
-  test("a non-root seven user is the guest's user, and gets no sudo from the image", async (t) => {
+  test("seven's user cone is the guest's user, and gets no sudo from the image", async (t) => {
     const why = skipWithout(ENGINE, ALPINE, DEBIAN);
     if (why) return t.skip(why);
     const { sh, page } = await boot(t, [ENGINE, ALPINE, DEBIAN]);
-    const as = { user: 'tester', cwd: '/tmp' };
+    const as = { user: 'cone', cwd: '/tmp' };
     const bare = await sh('linux /home/t/elf-static ids', as);
     assert.equal(bare.stdout, 'uid=1000 gid=1000\n', bare.stderr);
     const alpine = await sh(
@@ -367,6 +367,52 @@ describe('users', () => {
     assert.match(guestSudo.stderr, /password is required/);
     const root = await sh('linux sudo -n id -u; linux ./elf-glibc ids');
     assert.equal(root.stdout, '0\nuid=0 gid=0\n', root.stderr);
+  });
+
+  test("another user can't start a Linux program, however it is started", async (t) => {
+    if (skipWithout(ENGINE, ALPINE)) return t.skip(skipWithout(ENGINE, ALPINE));
+    const { sh, page } = await boot(t, [ENGINE, ALPINE]);
+    const as = { user: 'scoop-one', cwd: '/tmp' };
+    const line = (name) => `${name}: this user can't start Linux programs`;
+    const ran = await sh(
+      'id -u; linux id -u; echo "$?"; linux /home/t/elf-static ids; echo "$?"; /home/t/elf-static ids; echo "$?"',
+      as
+    );
+    assert.equal(ran.stdout, '1001\n126\n126\n126\n', ran.stderr);
+    const file = '/home/t/elf-static';
+    assert.equal(ran.stderr, `${line('id')}\n${line(file)}\n${line(file)}\n`);
+    const id = await page.evaluate(
+      (user) => globalThis.sliccTerminal('linux id -u; echo "status=$?"', { user, cwd: '/tmp' }),
+      as.user
+    );
+    await page.until((i) => /status=\d/.test(globalThis.sliccTerminalState(i).text), id);
+    const shown = await page.evaluate((i) => globalThis.sliccTerminalState(i).text, id);
+    assert.equal(shown.trim(), `${line('id')}\r\nstatus=126`);
+    const users = [
+      { uid: 0, user: 'root' },
+      { uid: 1000, user: 'cone' },
+      { uid: 1001, user: 'scoop-one' },
+    ];
+    const guests = [];
+    for (const stamp of users)
+      guests.push(await page.evaluate((s) => globalThis.sliccGuestUser(s), stamp));
+    assert.deepEqual(guests, ['root', 'user', `126 ${line('linux')}\n`]);
+  });
+
+  test("the guest shows a file's owner in seven", async (t) => {
+    if (skipWithout(ENGINE, ALPINE)) return t.skip(skipWithout(ENGINE, ALPINE));
+    const { sh } = await boot(t, [ENGINE, ALPINE]);
+    const as = { user: 'cone', cwd: '/tmp' };
+    const root = await sh("linux sh -c 'umask 077; echo root > /opt/made; stat -c %u /opt/made'");
+    assert.equal(root.stdout, '0\n', root.stderr);
+    const read = await sh('linux cat /opt/made; echo "status=$?"', as);
+    assert.equal(read.stdout, 'status=1\n');
+    assert.match(read.stderr, /Permission denied/);
+    const own = await sh(
+      "linux sh -c 'umask 077; echo mine > a; mv a b; cat b ; stat -c %u b; rm b; echo home > ~/c; cat ~/c'; cat ~/c",
+      as
+    );
+    assert.equal(own.stdout, 'mine\n1000\nhome\nhome\n', own.stderr);
   });
 
   test('an image older than the kernel is refused by name, with the exact image that fits', async (t) => {

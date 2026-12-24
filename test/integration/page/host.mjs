@@ -75,13 +75,12 @@ globalThis.sliccBoot = async (config) => {
   localStorage.setItem('slicc-linux', JSON.stringify(config.options ?? {}));
   state.kernel = await createKernel({
     root,
-    users: 'off',
     network: { transport: guestTransport(fetchTransport()) },
     commands: { append: ['/opt/slicc/runtimes/node_modules'] },
     facades: { linux: { port: 7401 } },
   });
   for (const [path, mode] of modes) await state.kernel.chmod(path, mode);
-  await state.kernel.users.add({ name: 'tester' });
+  for (const name of ['cone', 'scoop-one']) await state.kernel.users.add({ name });
   await start(root, config);
   return true;
 };
@@ -97,12 +96,13 @@ globalThis.sliccSh = async (script, { cwd = '/home/t', stdin, user } = {}) => {
   return { ...result, ms: Math.round(performance.now() - began) };
 };
 
-globalThis.sliccTerminal = async (script, { cwd = '/home/t', cols = 90, rows = 30 } = {}) => {
+globalThis.sliccTerminal = async (script, { cwd = '/home/t', cols = 90, rows = 30, user } = {}) => {
   const out = { text: '', ended: null };
   const terminal = await state.kernel.openTerminal(['bash', '-c', script], {
     cwd,
     cols,
     rows,
+    ...(user === undefined ? {} : { user }),
     onData: (bytes) => {
       out.text += typeof bytes === 'string' ? bytes : new TextDecoder().decode(bytes);
     },
@@ -119,6 +119,14 @@ globalThis.sliccTerminalWrite = (id, text) => state.terminals[id].terminal.write
 globalThis.sliccLogs = () => [...state.logs];
 globalThis.sliccApprovals = () =>
   state.approvals.map((r) => ({ user: r.user, command: r.command }));
+globalThis.sliccGuestUser = async (stamp) => {
+  const linux = await state.module.guest({ distro: 'alpine' });
+  try {
+    return linux.user(stamp);
+  } catch (error) {
+    return `${error.code} ${error.message}`;
+  }
+};
 globalThis.sliccGuest = async (options) => {
   const linux = await state.module.guest(options);
   const done = await linux.exec('sh', ['-c', options.script], { user: options.user ?? 'user' });
