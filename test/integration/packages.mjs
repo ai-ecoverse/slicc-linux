@@ -77,12 +77,22 @@ async function newestOf(name, version) {
     .at(-1);
 }
 
+function missing(name, why, cause) {
+  if (process.env.CI) throw new Error(`${name}: ${why}`, { cause });
+  return null;
+}
+
+export function complete(name, dir) {
+  if (existsSync(join(dir, PAYLOAD[name]))) return dir;
+  return missing(name, `the package has no ${PAYLOAD[name]}`);
+}
+
 async function fromRegistry(name, wanted = VERSIONS[name]) {
   const dir = join(cache, 'registry');
   await mkdir(dir, { recursive: true });
   try {
     const version = wanted ?? (await run('npm', ['view', name, 'version'])).stdout.trim();
-    if (!version || version === '0.0.0') return null;
+    if (!version || version === '0.0.0') throw new Error('no release on npm');
     const known = join(dir, `${short(name)}-${version}.tgz`);
     if (existsSync(known)) return known;
     const { stdout } = await run('npm', [
@@ -93,8 +103,8 @@ async function fromRegistry(name, wanted = VERSIONS[name]) {
       dir,
     ]);
     return join(dir, packed(stdout));
-  } catch {
-    return null;
+  } catch (error) {
+    return missing(name, error.message, error);
   }
 }
 
@@ -113,8 +123,8 @@ export async function packages({ from = process.env.SLICC_LINUX_PACKAGES } = {})
   for (const name of PACKAGES) {
     const tarball = tarballOf(name, from) ?? (await latest(name));
     if (!tarball) continue;
-    const dir = await unpack(tarball, name);
-    if (existsSync(join(dir, PAYLOAD[name]))) dirs[name] = dir;
+    const dir = complete(name, await unpack(tarball, name));
+    if (dir) dirs[name] = dir;
   }
   return dirs;
 }
