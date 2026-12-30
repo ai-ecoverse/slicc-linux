@@ -1,5 +1,7 @@
 # slicc-linux
 
+![Sliccy, a felt ice-cream cone, peers into a computer case where three elves work at tiny benches](https://raw.githubusercontent.com/ai-ecoverse/slicc-linux/main/docs/hero.webp)
+
 `@ai-ecoverse/slicc-linux` runs Linux programs from SLICC's shell. An aarch64 ELF file, or an x86-64 one through box64, runs in [unkernel](https://github.com/pithings/unkernel)'s Linux box (Linux on WebAssembly) and behaves like a native child of seven's bash: `./tool args`, pipes, `$?`, Ctrl-C and the window size work as on Linux.
 
 It is an optional runtime: seven doesn't ship it. Install it from Install / Update → Optional packages → Linux, or with `pnpm add -g @ai-ecoverse/slicc-linux`, together with the pieces it uses:
